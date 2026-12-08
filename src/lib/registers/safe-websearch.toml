@@ -1,0 +1,234 @@
+# Register of smart.safe-websearch: sites an agent may read, grouped by topic.
+# A config selects them with [smart.safe-websearch] topics = ["cybersecurity", "cybersecurity::ai"].
+# Each selected URL becomes GET and HEAD allow rules (lib/render_config.py).
+#
+# Topic names: lowercase letters, digits, '-'. A topic holds either urls or subtopics.
+# url: https only, no port, no userinfo, no query string or fragment.
+#   No path: the whole host. With a path: that path and everything below it.
+# aliases: other host names of the same site (www, redirect target), written out:
+#   nothing is ever added automatically.
+# Every URL and alias is also checked by kit-scripts/check_network_rules.py.
+
+[cybersecurity.ai.frameworks]
+description = "AI security frameworks, principles and guidance"
+urls = [
+  { url = "https://genai.owasp.org" },
+  { url = "https://owaspai.org" },
+  { url = "https://atlas.mitre.org" },
+  { url = "https://www.nist.gov/itl/ai-risk-management-framework" },
+  { url = "https://airc.nist.gov/airmf-resources/playbook/" },
+  { url = "https://www.nist.gov/caisi" },
+  { url = "https://safety.google/safety/saif/" },
+  { url = "https://saif.google" },
+  { url = "https://www.microsoft.com/en-us/ai/principles-and-approach/" },
+  { url = "https://learn.microsoft.com/en-us/security/ai-red-team/" },
+  { url = "https://www.anthropic.com/responsible-scaling-policy" },
+  { url = "https://openai.com/safety" },
+  { url = "https://www.aisi.gov.uk" },
+  { url = "https://www.ncsc.gov.uk/collection/guidelines-secure-ai-system-development" },
+  { url = "https://www.cisa.gov/ai" },
+  { url = "https://artificialintelligenceact.eu" },
+  { url = "https://www.iso.org/standard/81230.html" },
+  { url = "https://oecd.ai" },
+  { url = "https://partnershiponai.org" },
+]
+
+[cybersecurity.ai.research]
+description = "AI incidents, research and blogs"
+urls = [
+  { url = "https://incidentdatabase.ai" },
+  { url = "https://www.aiaaic.org" },
+  { url = "https://avidml.org" },
+  { url = "https://embracethered.com/blog" },
+  { url = "https://simonwillison.net/tags/prompt-injection/" },
+  { url = "https://llmsecurity.net" },
+  { url = "https://github.com/corca-ai/awesome-llm-security" },
+]
+
+[cybersecurity.ai.tools]
+description = "AI security tools and practice"
+urls = [
+  { url = "https://github.com/Azure/PyRIT" },
+  { url = "https://github.com/NVIDIA/garak" },
+  { url = "https://github.com/meta-llama/PurpleLlama" },
+  { url = "https://www.promptfoo.dev" },
+  { url = "https://github.com/protectai/llm-guard" },
+  { url = "https://gandalf.lakera.ai" },
+  { url = "https://huggingface.co/docs/hub/security" },
+]
+
+[cybersecurity.standards]
+description = "Standards, frameworks and reference bodies"
+urls = [
+  { url = "https://owasp.org" },
+  { url = "https://owasp.org/www-project-top-ten/" },
+  { url = "https://owasp.org/www-project-application-security-verification-standard/" },
+  { url = "https://owasp.org/www-project-web-security-testing-guide/" },
+  { url = "https://cheatsheetseries.owasp.org" },
+  { url = "https://mas.owasp.org" },
+  { url = "https://attack.mitre.org" },
+  { url = "https://d3fend.mitre.org" },
+  { url = "https://capec.mitre.org" },
+  { url = "https://cwe.mitre.org" },
+  { url = "https://csrc.nist.gov" },
+  { url = "https://www.nist.gov/cyberframework" },
+  { url = "https://www.cisecurity.org" },
+  { url = "https://www.first.org" },
+  { url = "https://www.first.org/epss" },
+  { url = "https://cloudsecurityalliance.org" },
+  { url = "https://openssf.org" },
+  { url = "https://slsa.dev" },
+  { url = "https://scorecard.dev" },
+  { url = "https://www.iso.org/standard/27001" },
+  { url = "https://www.pcisecuritystandards.org" },
+]
+
+[cybersecurity.agencies]
+description = "Government agencies and CERTs"
+urls = [
+  { url = "https://cyber.gouv.fr" },
+  { url = "https://www.cert.ssi.gouv.fr" },
+  { url = "https://www.cybermalveillance.gouv.fr" },
+  { url = "https://www.secnumacademie.gouv.fr" },
+  { url = "https://www.cnil.fr" },
+  { url = "https://www.cisa.gov" },
+  { url = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog" },
+  { url = "https://www.ncsc.gov.uk" },
+  { url = "https://www.enisa.europa.eu" },
+  { url = "https://www.cyber.gov.au" },
+  { url = "https://www.cyber.gc.ca" },
+  { url = "https://www.ic3.gov" },
+]
+
+[cybersecurity.vulnerability-databases]
+description = "Vulnerability databases"
+urls = [
+  { url = "https://www.cve.org" },
+  { url = "https://nvd.nist.gov" },
+  { url = "https://euvd.enisa.europa.eu" },
+  { url = "https://github.com/advisories" },
+  { url = "https://osv.dev" },
+  { url = "https://security.snyk.io" },
+  { url = "https://vulners.com" },
+  { url = "https://www.exploit-db.com" },
+  { url = "https://packetstormsecurity.com" },
+  { url = "https://www.zerodayinitiative.com/advisories/published/" },
+]
+
+[cybersecurity.news]
+description = "News and newsletters"
+urls = [
+  { url = "https://krebsonsecurity.com" },
+  { url = "https://www.bleepingcomputer.com" },
+  { url = "https://therecord.media" },
+  { url = "https://isc.sans.edu" },
+  { url = "https://www.sans.org/newsletters/newsbites/" },
+  { url = "https://risky.biz" },
+  { url = "https://tldrsec.com" },
+  { url = "https://www.schneier.com" },
+  { url = "https://www.darkreading.com" },
+  { url = "https://www.securityweek.com" },
+  { url = "https://www.helpnetsecurity.com" },
+  { url = "https://www.theregister.com/security/" },
+  { url = "https://arstechnica.com/security/" },
+  { url = "https://www.wired.com/category/security/" },
+  { url = "https://www.lemagit.fr" },
+]
+
+[cybersecurity.threat-research]
+description = "Threat research and vendor labs"
+urls = [
+  { url = "https://googleprojectzero.blogspot.com" },
+  { url = "https://cloud.google.com/blog/topics/threat-intelligence" },
+  { url = "https://www.microsoft.com/en-us/security/blog/" },
+  { url = "https://unit42.paloaltonetworks.com" },
+  { url = "https://blog.talosintelligence.com" },
+  { url = "https://research.checkpoint.com" },
+  { url = "https://www.welivesecurity.com" },
+  { url = "https://securelist.com" },
+  { url = "https://thedfirreport.com" },
+  { url = "https://citizenlab.ca" },
+  { url = "https://blog.trailofbits.com" },
+]
+
+[cybersecurity.learning]
+description = "Learning and practice"
+urls = [
+  { url = "https://portswigger.net/web-security" },
+  { url = "https://www.root-me.org" },
+  { url = "https://tryhackme.com" },
+  { url = "https://www.hackthebox.com" },
+  { url = "https://pwn.college" },
+  { url = "https://pentesterlab.com" },
+  { url = "https://cryptopals.com" },
+  { url = "https://overthewire.org" },
+  { url = "https://picoctf.org" },
+  { url = "https://ctftime.org" },
+  { url = "https://cyberdefenders.org" },
+  { url = "https://blueteamlabs.online" },
+  { url = "https://letsdefend.io" },
+  { url = "https://www.vulnhub.com" },
+  { url = "https://github.com/RhinoSecurityLabs/cloudgoat" },
+  { url = "https://book.hacktricks.wiki" },
+  { url = "https://github.com/swisskyrepo/PayloadsAllTheThings" },
+  { url = "https://www.ired.team" },
+  { url = "https://www.sans.org" },
+  { url = "https://www.offsec.com" },
+]
+
+[cybersecurity.tools]
+description = "Open-source security tools"
+urls = [
+  { url = "https://nmap.org" },
+  { url = "https://www.wireshark.org" },
+  { url = "https://portswigger.net/burp" },
+  { url = "https://www.zaproxy.org" },
+  { url = "https://github.com/projectdiscovery/nuclei" },
+  { url = "https://www.metasploit.com" },
+  { url = "https://www.kali.org" },
+  { url = "https://ghidra-sre.org" },
+  { url = "https://semgrep.dev" },
+  { url = "https://bandit.readthedocs.io" },
+  { url = "https://github.com/pypa/pip-audit" },
+  { url = "https://github.com/gitleaks/gitleaks" },
+  { url = "https://github.com/aquasecurity/trivy" },
+  { url = "https://github.com/SpecterOps/BloodHound" },
+  { url = "https://github.com/SigmaHQ/sigma" },
+  { url = "https://virustotal.github.io/yara/" },
+  { url = "https://suricata.io" },
+  { url = "https://zeek.org" },
+  { url = "https://wazuh.com" },
+  { url = "https://osquery.io" },
+]
+
+[cybersecurity.awesome-lists]
+description = "Curated lists"
+urls = [
+  { url = "https://github.com/sbilly/awesome-security" },
+  { url = "https://github.com/enaqx/awesome-pentest" },
+  { url = "https://github.com/hslatman/awesome-threat-intelligence" },
+  { url = "https://github.com/meirwah/awesome-incident-response" },
+]
+
+[cybersecurity.conferences]
+description = "Conferences and talks"
+urls = [
+  { url = "https://www.blackhat.com" },
+  { url = "https://defcon.org" },
+  { url = "https://www.sstic.org" },
+  { url = "https://lehack.org" },
+  { url = "https://media.ccc.de" },
+]
+
+[cybersecurity.bug-bounty]
+description = "Bug bounty platforms and programs"
+urls = [
+  { url = "https://www.yeswehack.com" },
+  { url = "https://www.hackerone.com" },
+  { url = "https://www.intigriti.com" },
+  { url = "https://www.bugcrowd.com" },
+  { url = "https://bughunters.google.com" },
+  { url = "https://www.microsoft.com/en-us/msrc/bounty" },
+  { url = "https://huntr.com" },
+  { url = "https://0din.ai" },
+]
