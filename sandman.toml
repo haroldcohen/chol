@@ -1,0 +1,171 @@
+# Sandbox config for ./make-sandbox.sh --config <this-file>
+# Rules are added on top of the base (lib/policy.base.toml and
+# template/.claude/settings.json): nothing here can remove or override a base rule.
+# Required: [project] name and [project.vcs] provider (+ url for github).
+# Everything else is optional. Unknown keys are rejected. Variables, replaced as
+# plain text (never evaluated): "$PROJECT" (project name); with provider "github",.
+
+# Sandbox name, folder names, generated <name>-sbx/ directory.
+# Lowercase letters, digits, '.', '_' or '-'.
+[project]
+name = "sandman-mvp"
+
+# Version control.
+#   provider = "github": sbx-create.sh checks that origin is this repository and
+#     asks for a token scoped to it. Generated automatically: git fetch/push on this
+#     repository only, and a DELETE deny on api.github.com. api.github.com itself is
+#     only reachable through the HTTP allow rules below.
+#   provider = "none": no git at all (remove [project.agents.claude.git] then).
+[project.vcs]
+provider = "github"
+url = "git@github.com:haroldcohen/sandman-mvp.git"
+
+# Tools installed in the sandbox (catalog: lib/tools.toml). Requirements and the
+# network rules each tool needs are added automatically: uv (always installed)
+# brings PyPI, go brings proxy.golang.org / sum.golang.org, pre-commit brings
+# fetch-only GitHub access for hook repos, osv-scanner brings api.osv.dev.
+[project.tools]
+install = ["go", "gitleaks", "pre-commit", "osv-scanner"]
+
+# Git identity of the agent's commits, set inside the sandbox only (github only).
+# Default (lib/policy.base.toml): "Claude (sandbox)", claude-$PROJECT@harold-cohen.com
+[project.agents.claude.git]
+name = "Harold Cohen (Claude Sandbox)"
+email = "claude-$PROJECT@harold-cohen.com"
+
+# Claude Code permission rules, added to the generated .claude/settings.json
+# (and to the reference checked by scripts/check_claude_settings.py).
+# A rule may appear in only one of allow / ask / deny, base included.
+# allow: scoped rules only, e.g. "Bash(make test:*)" or "mcp__server__tool";
+#        no bare tool ("Bash"), no catch-all ("Bash(*)").
+[project.agents.claude.permissions]
+allow = []
+ask = []
+deny = []
+
+# Host rules. Values: "host" or "host:port".
+# allow: explicit host names only (no wildcard, no IP address).
+# deny: host names, "*.domain" / "**.domain" wildcards allowed.
+# A host can't be allowed if a deny rule covers it.
+[policy.network.hosts]
+allow = [
+ "api.anthropic.com",
+]
+deny = [
+ # Tunnels, request catchers, out-of-band (OAST) services
+ "ngrok.io",
+ "*.ngrok.io",
+ "*.ngrok-free.app",
+ "*.ngrok.app",
+ "*.trycloudflare.com",
+ "*.loca.lt",
+ "serveo.net",
+ "*.serveo.net",
+ "webhook.site",
+ "*.webhook.site",
+ "*.requestbin.net",
+ "*.pipedream.net",
+ "*.oast.fun",
+ "*.oast.me",
+ "*.oast.live",
+ "*.oast.pro",
+ "*.oast.site",
+ "*.oast.online",
+ "*.interact.sh",
+ # Paste and file drops
+ "pastebin.com",
+ "transfer.sh",
+ "file.io",
+ "0x0.st",
+ "paste.ee",
+ "hastebin.com",
+ # Host / cloud internals
+ "host.docker.internal",
+ "gateway.docker.internal",
+ "metadata.google.internal",
+ # Chat webhooks
+ "discordapp.com",
+ "api.telegram.org",
+ # DNS over HTTPS
+ "dns.google",
+ "cloudflare-dns.com",
+ "mozilla.cloudflare-dns.com",
+ "dns.quad9.net",
+]
+
+# HTTP rules. Keys are methods:
+#   any, get, head, options, delete, put, post, patch,
+#   3p (put+post+patch), 3pd (put+post+patch+delete)
+# Values: { host = "host[:port]", path = "/path/**" }, path optional (all paths).
+# Allow rules: explicit host names only. Deny rules: wildcards allowed.
+# An allow rule only restricts a host that has no host-level allow.
+[policy.network.http.rules.allow]
+any = []
+get = [
+ {host = "api.github.com:443"},
+ {host = "registry.npmjs.org:443"},
+ # Claude Code updates: Anthropic's bucket only, download only
+ {host = "storage.googleapis.com:443", path = "/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/**"},
+ {host = "downloads.claude.ai:443"},
+ # GO
+ {host = "storage.googleapis.com:443", path = "/proxy-golang-org-prod/**"}
+]
+head = [
+ {host = "api.github.com:443"},
+ {host = "registry.npmjs.org:443"},
+]
+options = []
+delete = []
+put = []
+post = [
+ {host = "api.github.com:443", path = "/graphql"},
+]
+patch = []
+# REST writes limited to this repository
+3p = [
+ {host = "api.github.com:443", path = "/repos/$OWNER/$REPO/**"},
+]
+3pd = []
+
+[policy.network.http.rules.deny]
+any = [
+ {host = "api.github.com", path = "/gists/**"},
+ {host = "discord.com", path = "/api/webhooks/**"},
+]
+get = []
+head = []
+options = []
+delete = []
+put = []
+post = []
+patch = []
+3p = []
+3pd = []
+
+# IP rules. Values: IPv4 / IPv6 addresses or CIDR ranges.
+# allow: at most /8 (IPv4) or /16 (IPv6); can't lie inside a denied range.
+# deny always wins.
+[policy.network.ip]
+allow = []
+deny = [
+ # Public DNS resolvers
+ "1.1.1.1",
+ "1.0.0.1",
+ "8.8.8.8",
+ "8.8.4.4",
+ "9.9.9.9",
+ # IPv4: "this network", private, CGNAT (Tailscale), loopback, link-local
+ "0.0.0.0/8",
+ "10.0.0.0/8",
+ "100.64.0.0/10",
+ "127.0.0.0/8",
+ "169.254.0.0/16",
+ "172.16.0.0/12",
+ "192.168.0.0/16",
+ # IPv6: loopback, unique local, link-local
+ "::1/128",
+ "fc00::/7",
+ "fe80::/10",
+ # NAT64: IPv6 form that reaches IPv4 addresses on IPv6-only networks
+ "64:ff9b::/96",
+]
