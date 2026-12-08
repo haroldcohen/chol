@@ -43,6 +43,7 @@ if sbx ls | grep -q "^${SANDBOX} "; then
 fi
 
 python3 -I "${SCRIPTS}/check_claude_settings.py" "$PROJECT_DIR" || die "fix .claude/settings.json first."
+python3 -I "${SCRIPTS}/check_network_rules.py" policy "${SCRIPTS}/sbx-policy.sh" || die "fix scripts/sbx-policy.sh first."
 
 # Optional sandbox environment variables (KEY=value per line, no secrets)
 ENV_FILE="./.sbx/${PROJECT}/env"

@@ -47,6 +47,12 @@ OUT_NAME="$(basename "$OUTPUT")"
 [[ -d "$OUT_PARENT" ]] || die "parent folder of --output not found: $OUT_PARENT"
 OUT="$(cd "$OUT_PARENT" && pwd)/${OUT_NAME}"
 [[ -d "$TEMPLATE" ]] || die "template directory not found: $TEMPLATE"
+
+# --- Network values: checked before anything is generated --------------------
+# Same checker the kit ships (scripts/check_network_rules.py): one source.
+NETWORK_CHECK="${TEMPLATE}/kit-scripts/check_network_rules.py"
+python3 -I "$NETWORK_CHECK" config "${HERE}/lib/policy.base.toml" "${HERE}/lib/tools.toml" "$CONFIG" \
+  || die "unsafe network values: nothing generated."
 [[ ! -e "$OUT" && ! -L "$OUT" ]] || die "$OUT already exists: remove it first, or choose another --output."
 case "${OUT}/" in
   "${TEMPLATE}/"*) die "--output must not be inside the template folder: $TEMPLATE" ;;
@@ -81,6 +87,10 @@ python3 -I "${HERE}/lib/render_config.py" render "${HERE}/lib/policy.base.toml" 
 cp "$OUT/.claude/settings.json" "$OUT/.sbx/${PROJECT}/claude-settings.required.json"
 
 chmod +x "$OUT"/scripts/*.sh
+
+# What the kit will apply: the rendered rules, checked once more
+python3 -I "$OUT/scripts/check_network_rules.py" policy "$OUT/scripts/sbx-policy.sh" \
+  || { rm -rf "$OUT"; die "unsafe rendered network rules: output removed."; }
 
 # --- Nothing left unrendered -------------------------------------------------
 if grep -rn '__PROJECT__\|@POLICY:\|@KIT:\|@TOOLS:\|__VCS_PROVIDER__\|__GIT_NAME__\|__GIT_EMAIL__\|__REPO_URL__\|__REPO_SLUG__' "$OUT"; then

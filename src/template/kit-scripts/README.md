@@ -29,7 +29,7 @@ on the host. The sandbox is named `__PROJECT__`. Run the steps below in order.
 - Optional: sandbox environment variables in `.sbx/__PROJECT__/env`
   (`KEY=value` per line, no secrets). Read at creation: recreate the sandbox
   after changing it.
-- Needs `python3` 3.10 or later on the host (settings check).
+- Needs `python3` 3.10 or later on the host (settings and network rule checks).
 
 ## 1. Host settings (once per machine)
 
@@ -96,6 +96,10 @@ sbx exec __PROJECT__ -- bash              # shell inside the sandbox
 sbx stop __PROJECT__                      # pause, keeps login and state
 ./scripts/sbx-policy.sh                   # reapply network rules
 ./scripts/verify-boundary.sh              # recheck the boundary
+python3 -I scripts/check_network_rules.py policy scripts/sbx-policy.sh   # check the network rules
 ```
+
+`sbx-policy.sh`, `sbx-create.sh` and `agent.sh` run that check themselves and stop
+if a host, IP range or path looks unsafe (homoglyph, injection, obfuscated IP...).
 
 Rules added with `sbx policy` apply immediately.

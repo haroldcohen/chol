@@ -7,6 +7,10 @@ set -euo pipefail
 PROJECT="__PROJECT__"
 SANDBOX="$PROJECT"
 
+# Before adding any rule: check the values below (this very file)
+python3 -I "$(dirname "${BASH_SOURCE[0]}")/check_network_rules.py" policy "${BASH_SOURCE[0]}" \
+  || { echo "ERROR: unsafe network rules: nothing applied." >&2; exit 1; }
+
 # Host rules: "host" or "host:port"
 ALLOW_HOSTS=(
   # @POLICY:ALLOW_HOSTS@
