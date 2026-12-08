@@ -26,6 +26,9 @@ __GIT_EMAIL__, __REPO_URL__ and __REPO_SLUG__ placeholders (single-quoted in .sh
 files). With provider "github", the GitHub network rules are generated.
 Tools named in [project.tools] come from TOOLS_TOML (the catalog); their images
 are pinned by digest with `docker buildx imagetools inspect`.
+Topics named in [smart.safe-websearch] come from lib/registers/safe-websearch.toml:
+each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
+denied by a host or HTTP deny rule, is rejected.
 Requires Python 3.11+ (tomllib). Standard library only.
 """
 
@@ -38,7 +41,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial, reduce
 from itertools import chain, product
 from pathlib import Path
@@ -92,6 +95,14 @@ UV_TOOL_SPEC = re.compile(r"[A-Za-z0-9._-]+==[A-Za-z0-9._+!-]+")
 GO_MODULE_VERSION = re.compile(r"[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@v[0-9][A-Za-z0-9.+-]*")
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TOOL_KEYS = ("image", "copy", "uv_tool", "go_install", "requires", "command", "network")
+# smart.safe-websearch: topics of the register of sites an agent may read
+TOPIC_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+TOPIC_SEPARATOR = "::"
+REGISTER_URL = re.compile(r"https://(?P<host>[A-Za-z0-9.-]+)(?P<path>/[^?#]*)?")
+REGISTER_TOPIC_KEYS = ("description", "urls")
+REGISTER_SITE_KEYS = ("url", "aliases")
+SMART_METHODS = ("GET", "HEAD")
+SAFE_WEBSEARCH_REGISTER = Path(__file__).resolve().parent / "registers" / "safe-websearch.toml"
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
 
@@ -226,6 +237,20 @@ class SandboxConfig:
     claude: ClaudePermissions = ClaudePermissions()
     project: ProjectSettings = ProjectSettings()
     tools: tuple[str, ...] = ()
+    websearch_topics: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Site:
+    """One register URL: the hosts it allows and its path (None: the whole host)."""
+
+    topic: tuple[str, ...]
+    url: str
+    hosts: tuple[str, ...]
+    path: str | None
+
+
+Register: TypeAlias = tuple[Site, ...]
 
 
 @dataclass(frozen=True)
@@ -276,6 +301,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         claude=merge_claude(first.config.claude, second.config.claude),
         project=merge_project(first.config.project, second.config.project),
         tools=unique(chain(first.config.tools, second.config.tools)),
+        websearch_topics=unique(chain(first.config.websearch_topics, second.config.websearch_topics)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -644,6 +670,30 @@ def parse_tools_request(section: Table, context: Context) -> Parsed:
     return Parsed(SandboxConfig(tools=valid), problems)
 
 
+def topic_problems(value: Any, context: Context) -> Problems:
+    """A topic: "name" or "name::sub::...", each name lowercase letters, digits and '-'."""
+    if isinstance(value, str) and all(TOPIC_NAME.fullmatch(name) for name in value.split(TOPIC_SEPARATOR)):
+        return ()
+    return context.problem(f"invalid topic {value!r}: names of lowercase letters, digits and '-', joined by '::'")
+
+
+def parse_smart(smart: Table, context: Context) -> Parsed:
+    """[smart]: safe-websearch.topics (checked against the register later)."""
+    websearch, websearch_problems = child_table(smart, "safe-websearch", context)
+    websearch_ctx = context.at("safe-websearch")
+    topics, list_problems = child_list(websearch, "topics", websearch_ctx)
+    value_problems_ = flatten(topic_problems(v, websearch_ctx.at("topics").at(i)) for i, v in enumerate(topics))
+    valid = tuple(v for i, v in enumerate(topics) if not topic_problems(v, websearch_ctx.at("topics").at(i)))
+    problems = (
+        unknown_keys(smart, ("safe-websearch",), context)
+        + websearch_problems
+        + unknown_keys(websearch, ("topics",), websearch_ctx)
+        + list_problems
+        + value_problems_
+    )
+    return Parsed(SandboxConfig(websearch_topics=valid), problems)
+
+
 def identity_without_vcs(vcs: Table, claude: Table, context: Context) -> Problems:
     """A git identity makes no sense without version control."""
     if vcs.get("provider") == "none" and "git" in claude:
@@ -757,8 +807,10 @@ def parse_toml_document(source: str, document: Table) -> Parsed:
     policy, policy_problems = child_table(document, "policy", root)
     network, network_problems_ = child_table(policy, "network", root.at("policy"))
     project, project_problems = child_table(document, "project", root)
+    smart, smart_problems = child_table(document, "smart", root)
     structure = only_problems(
-        unknown_keys(document, ("policy", "project"), root)
+        unknown_keys(document, ("policy", "project", "smart"), root)
+        + smart_problems
         + policy_problems
         + unknown_keys(policy, ("network",), root.at("policy"))
         + network_problems_
@@ -769,6 +821,7 @@ def parse_toml_document(source: str, document: Table) -> Parsed:
             structure,
             parse_network_section(network, root.at("policy").at("network")),
             parse_project(project, root.at("project")),
+            parse_smart(smart, root.at("smart")),
         )
     )
 
@@ -980,8 +1033,7 @@ def with_vcs(parsed: Parsed) -> Parsed:
     if project.vcs_provider != "github" or project.repository is None:
         return parsed
     network = merge_network(github_rules(project.repository), parsed.config.network)
-    config = SandboxConfig(network, parsed.config.claude, project, parsed.config.tools)
-    return Parsed(config, parsed.problems)
+    return Parsed(replace(parsed.config, network=network), parsed.problems)
 
 
 def with_tools(catalog: Catalog, parsed: Parsed) -> Parsed:
@@ -992,8 +1044,159 @@ def with_tools(catalog: Catalog, parsed: Parsed) -> Parsed:
         if name not in catalog
     )
     network = merge_network(parsed.config.network, tool_network(resolved_tools(catalog, parsed.config.tools)))
-    config = SandboxConfig(network, parsed.config.claude, parsed.config.project, parsed.config.tools)
-    return Parsed(config, parsed.problems + unknown)
+    return Parsed(replace(parsed.config, network=network), parsed.problems + unknown)
+
+
+# --- smart.safe-websearch register (pure) -------------------------------------
+
+
+def register_path_of(path: str | None) -> str | None:
+    """The rule path of a URL path: None for the whole host, trailing '/' dropped."""
+    trimmed = (path or "").rstrip("/")
+    return trimmed or None
+
+
+def site_url_problems(url: Any, context: Context) -> Problems:
+    """A register URL: https, a host name, an optional literal path, nothing else."""
+    if not isinstance(url, str):
+        return context.problem("must be a string")
+    match = REGISTER_URL.fullmatch(url)
+    if match is None:
+        return context.problem(f"invalid {url!r}: https://host[/path] only (no port, userinfo, query or fragment)")
+    path = register_path_of(match.group("path"))
+    return (
+        name_problems(match.group("host").lower(), False, context)
+        + (path_problems(path, context) if path else ())
+        + (context.problem(f"no wildcard in a register path: {url!r}") if path and "*" in path else ())
+    )
+
+
+def alias_problems(aliases: Any, context: Context) -> Problems:
+    """aliases: a list of explicit host names."""
+    if not isinstance(aliases, list):
+        return context.problem("must be a list")
+    return flatten(
+        name_problems(alias.lower(), False, context.at(i)) if isinstance(alias, str) else context.at(i).problem("must be a string")
+        for i, alias in enumerate(aliases)
+    )
+
+
+def site_problems(entry: Any, context: Context) -> Problems:
+    """Problems with one { url, aliases? } entry."""
+    if not isinstance(entry, Mapping):
+        return context.problem('must be a table like { url = "https://..." }')
+    if "url" not in entry:
+        return context.problem("missing url")
+    return (
+        unknown_keys(entry, REGISTER_SITE_KEYS, context)
+        + site_url_problems(entry["url"], context.at("url"))
+        + (alias_problems(entry["aliases"], context.at("aliases")) if "aliases" in entry else ())
+    )
+
+
+def site_of(topic: tuple[str, ...], entry: Mapping[str, Any]) -> Site:
+    """The Site of a valid entry."""
+    match = REGISTER_URL.fullmatch(entry["url"])
+    assert match is not None  # checked by site_problems
+    hosts = unique((match.group("host").lower(), *(alias.lower() for alias in entry.get("aliases", ()))))
+    return Site(topic, entry["url"], hosts, register_path_of(match.group("path")))
+
+
+def topic_sites(table: Table, topic: tuple[str, ...], context: Context) -> tuple[Register, Problems]:
+    """The sites of a leaf topic (description and urls)."""
+    urls, list_problems = child_list(table, "urls", context)
+    description = table.get("description")
+    mixed = flatten(
+        context.at(key).problem("a topic holds either urls or subtopic tables")
+        for key, value in table.items()
+        if isinstance(value, Mapping)
+    )
+    problems = (
+        mixed
+        + unknown_keys({k: v for k, v in table.items() if not isinstance(v, Mapping)}, REGISTER_TOPIC_KEYS, context)
+        + list_problems
+        + (context.at("description").problem("must be a string") if description is not None and not isinstance(description, str) else ())
+        + (context.at("urls").problem("a topic needs at least one url") if not urls and not list_problems else ())
+        + flatten(site_problems(entry, context.at("urls").at(i)) for i, entry in enumerate(urls))
+    )
+    sites = tuple(site_of(topic, e) for i, e in enumerate(urls) if not site_problems(e, context.at("urls").at(i)))
+    return sites, problems
+
+
+def register_node(table: Table, topic: tuple[str, ...], context: Context) -> tuple[Register, Problems]:
+    """A topic table: either a leaf with urls, or subtopic tables only (the root is never a leaf)."""
+    if topic and "urls" in table:
+        return topic_sites(table, topic, context)
+    subtopics = tuple((key, value) for key, value in table.items() if isinstance(value, Mapping))
+    structure = flatten(
+        context.at(key).problem("a topic holds either urls or subtopic tables")
+        for key, value in table.items()
+        if not isinstance(value, Mapping)
+    ) + flatten(
+        context.at(key).problem("invalid topic name: lowercase letters, digits and '-'")
+        for key, _ in subtopics
+        if not TOPIC_NAME.fullmatch(key)
+    ) + (context.problem("empty topic") if not subtopics else ())
+    children = tuple(register_node(value, (*topic, key), context.at(key)) for key, value in subtopics)
+    return flatten(sites for sites, _ in children), structure + flatten(problems for _, problems in children)
+
+
+def parse_register(source: str, document: Table) -> tuple[Register, Problems]:
+    """The sites of the register, and its problems."""
+    return register_node(document, (), Context(source, ""))
+
+
+def selected_sites(register: Register, topic: str) -> Register:
+    """The sites of a topic and of all its subtopics."""
+    path = tuple(topic.split(TOPIC_SEPARATOR))
+    return tuple(site for site in register if site.topic[: len(path)] == path)
+
+
+def site_rules(site: Site) -> tuple[HttpRule, ...]:
+    """GET and HEAD allow rules for a site: its path and below, or the whole host."""
+    paths = (None,) if site.path is None else (site.path, f"{site.path}/**")
+    return tuple(
+        HttpRule("allow", f"{host}:443", method, path) for host in site.hosts for method in SMART_METHODS for path in paths
+    )
+
+
+def site_conflicts(site: Site, policy: NetworkPolicy) -> Problems:
+    """A site must not be denied, neither by a host deny rule nor by the same HTTP deny rule."""
+    location = f"smart.safe-websearch {TOPIC_SEPARATOR.join(site.topic)} {site.url}"
+    denied_rules = frozenset(http_rule_key(rule) for rule in policy.http_rules if rule.decision == "deny")
+    by_host = tuple(
+        Problem("merged config", location, f"{host!r} is denied by hosts.deny {pattern!r}")
+        for host, pattern in product(site.hosts, policy.deny_hosts)
+        if denies_host(pattern, host)
+    )
+    by_rule = tuple(
+        Problem("merged config", location, f"{rule.method} {rule.host} {rule.path or '(all paths)'} is denied by an HTTP rule")
+        for rule in site_rules(site)
+        if http_rule_key(rule) in denied_rules
+    )
+    return by_host + by_rule
+
+
+def without_covered_paths(rules: Iterable[HttpRule]) -> tuple[HttpRule, ...]:
+    """Rules minus path rules whose host and method are already allowed on every path."""
+    collected = tuple(rules)
+    whole = frozenset((rule.host, rule.method) for rule in collected if rule.path is None)
+    return tuple(rule for rule in collected if rule.path is None or (rule.host, rule.method) not in whole)
+
+
+def with_smart(register: Register, parsed: Parsed) -> Parsed:
+    """Add the GET/HEAD rules of the selected register topics; unknown topics and conflicts fail."""
+    topics = parsed.config.websearch_topics
+    unknown = flatten(
+        Context("merged config", "smart.safe-websearch.topics").problem(f"unknown topic {topic!r} (see lib/registers/safe-websearch.toml)")
+        for topic in topics
+        if not selected_sites(register, topic)
+    )
+    sites = unique(flatten(selected_sites(register, topic) for topic in topics))
+    conflicts = flatten(site_conflicts(site, parsed.config.network) for site in sites)
+    allowed = flatten(site_rules(site) for site in sites if not site_conflicts(site, parsed.config.network))
+    network = merge_network(parsed.config.network, NetworkPolicy(http_rules=without_covered_paths(allowed)))
+    return Parsed(replace(parsed.config, network=network), parsed.problems + unknown + conflicts)
 
 
 # --- Merged config checks (pure) ----------------------------------------------
@@ -1301,10 +1504,10 @@ def parse_named_document(named: tuple[str, Table]) -> Parsed:
     return parse_toml_document(*named)
 
 
-def load_config(
-    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog
+def load_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, register: Register
 ) -> Parsed:
-    """Base Claude permissions + base TOML + config + tool rules, merged and checked."""
+    """Base Claude permissions + base TOML + config + tool and smart rules, merged and checked."""
     base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
     build: Callable[[Iterable[Path]], Parsed] = pipe(
         partial(map, partial(read_document, variables=variables)),
@@ -1313,6 +1516,7 @@ def load_config(
         combine,
         partial(with_tools, catalog),
         with_vcs,
+        partial(with_smart, register),
         checked,
     )
     return build((base, config))
@@ -1370,6 +1574,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     if project is None:
         return name_problems_
     catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
+    register, register_problems = parse_register(str(SAFE_WEBSEARCH_REGISTER), read_toml(SAFE_WEBSEARCH_REGISTER))
     files = outputs_for(output, project)
     settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
     kit, create = read_text(files.kit), read_text(files.create_script)
@@ -1377,9 +1582,10 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
-    parsed = load_config(base, config, variables, settings, catalog)
+    parsed = load_config(base, config, variables, settings, catalog, register)
     problems = (
         catalog_problems
+        + register_problems
         + variable_problems
         + parsed.problems
         + marker_problems(script)

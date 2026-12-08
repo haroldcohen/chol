@@ -12,6 +12,9 @@ The same checks run on two inputs:
         Sandbox config files (make-sandbox.sh, before generating). Reads
         [policy.network.*], [tools.*.network] and [project.vcs] url.
         Requires Python 3.11+ (tomllib).
+    python3 -I check_network_rules.py register FILE.toml
+        A register of sites (make-sandbox.sh, before generating): every url and
+        alias of every topic. Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py policy scripts/sbx-policy.sh
         A rendered policy script: the rule arrays it applies (sbx-policy.sh
         before adding rules, sbx-create.sh, agent.sh before starting).
@@ -356,8 +359,42 @@ def config_values(document: Mapping[str, Any], source: str) -> tuple[Value, ...]
     )
 
 
+# --- Values from a register of sites (pure, given a parsed TOML document) ----
+
+
+def site_values(entry: Any, source: str, location: str) -> tuple[Value, ...]:
+    """{ url = "...", aliases = [...] }: the URL, its path and each alias host."""
+    if not isinstance(entry, Mapping):
+        return ()
+    url, aliases = entry.get("url"), entry.get("aliases")
+    path = REGISTER_PATH.match(url).group("path") if isinstance(url, str) else ""
+    return (
+        ((Value("url", url, source, f"{location}.url"),) if isinstance(url, str) else ())
+        + ((Value("path", path, source, f"{location}.url path"),) if path else ())
+        + tuple(
+            classified(alias, source, f"{location}.aliases[{index}]")
+            for index, alias in listed(aliases)
+            if isinstance(alias, str)
+        )
+    )
+
+
+def register_values(node: Mapping[str, Any], source: str, location: str = "") -> tuple[Value, ...]:
+    """Every url and alias of a topic and its subtopics."""
+    here = flatten(
+        site_values(entry, source, f"{location}.urls[{index}]") for index, entry in listed(node.get("urls"))
+    )
+    below = flatten(
+        register_values(child, source, f"{location}.{key}" if location else key)
+        for key, child in node.items()
+        if isinstance(child, Mapping)
+    )
+    return here + below
+
+
 # --- Values from a rendered policy script (pure, given its text) --------------
 
+REGISTER_PATH = re.compile(r"(?:[a-z][a-z0-9+.-]*://[^/?#]*)?(?P<path>[^?#]*)", re.I)
 POLICY_ARRAYS = ("ALLOW_HOSTS", "DENY_HOSTS", "HTTP_RULES")
 QUOTED = re.compile(r"'(?P<text>[^']*)'")
 HTTP_DECISIONS = ("allow", "deny")
@@ -423,14 +460,14 @@ def unreadable(path: Path, error: Exception) -> Parsed:
     return Parsed((), (Problem(str(path), "(file)", f"cannot read: {error}"),))
 
 
-def read_config(path: Path) -> Parsed:
-    """Values of one TOML file."""
+def read_config(path: Path, values_of: Callable[[Mapping[str, Any], str], tuple[Value, ...]] = config_values) -> Parsed:
+    """Values of one TOML file (a config by default, or a register)."""
     try:
         import tomllib  # pylint: disable=import-outside-toplevel  # Python 3.11+, only needed here
     except ModuleNotFoundError:
         return Parsed((), (Problem(str(path), "(file)", "Python 3.11+ is required to read TOML"),))
     try:
-        return Parsed(config_values(tomllib.loads(path.read_text(encoding="utf-8")), str(path)), ())
+        return Parsed(values_of(tomllib.loads(path.read_text(encoding="utf-8")), str(path)), ())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         return unreadable(path, error)
 
@@ -454,7 +491,7 @@ def report(parsed: Parsed, what: str) -> int:
     return 0
 
 
-USAGE = "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | policy SBX_POLICY_SH"
+USAGE = "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml | policy SBX_POLICY_SH"
 
 
 def main(argv: Sequence[str]) -> int:
@@ -462,6 +499,8 @@ def main(argv: Sequence[str]) -> int:
     command, *arguments = argv[1:] or ("",)
     if command == "config" and arguments:
         return report(combine(read_config(Path(argument)) for argument in arguments), ", ".join(arguments))
+    if command == "register" and len(arguments) == 1:
+        return report(read_config(Path(arguments[0]), register_values), arguments[0])
     if command == "policy" and len(arguments) == 1:
         return report(read_policy(Path(arguments[0])), arguments[0])
     print(USAGE, file=sys.stderr)

@@ -28,6 +28,7 @@ python3 -I src/lib/render_config.py render src/lib/policy.base.toml src/lib/tool
 
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs, or of a rendered policy script
 python3 -I src/template/kit-scripts/check_network_rules.py config src/lib/policy.base.toml src/lib/tools.toml sandman.toml
+python3 -I src/template/kit-scripts/check_network_rules.py register src/lib/registers/safe-websearch.toml
 python3 -I src/template/kit-scripts/check_network_rules.py policy scripts/sbx-policy.sh
 
 # Check a project's .claude/settings.json against the kit's required rules
@@ -50,6 +51,8 @@ Always run Python with `-I`, as the scripts do.
 **Network value checks** (`src/template/kit-scripts/check_network_rules.py`): one standard-library script (Python 3.10+; `config` mode needs 3.11+), shipped in every kit and used by the generator itself. It looks for injection and spoofing in hosts, IP ranges, URLs and HTTP paths (homoglyphs, invisible characters, shell metacharacters, IP obfuscation, traversal, multiple encodings). It runs in `make-sandbox.sh` (on the TOML inputs before generating, then on the rendered `sbx-policy.sh`), in `sbx-policy.sh` (before adding any rule), in `sbx-create.sh` (before creating) and in `agent.sh` (before starting). Other scripts can import it and call `check_values()`.
 
 The template's scripts live in `src/template/kit-scripts/`, renamed to `scripts/` in the kit by `make-sandbox.sh`. That's on purpose: the deny rule `Edit(./scripts/**)` that protects the live sandbox's scripts matches any `scripts/` folder.
+
+**Smart options** (`[smart]` in a config): higher-level settings expanded into ordinary rules by `render_config.py`. `[smart.safe-websearch] topics` picks sites from the register `src/lib/registers/safe-websearch.toml` (nested topic tables, `cybersecurity::ai` = `[cybersecurity.ai]`, a topic includes its subtopics). Each URL becomes GET and HEAD allow rules on `host:443`, limited to its path and below if it has one. Register URLs are https only, with no port, userinfo, query string or fragment; aliases (www, redirect targets) are listed explicitly, never added automatically. Unknown topics and sites denied by a deny rule fail the render.
 
 **Merge rules** (enforced in `render_config.py`): a config can only *add* rules, never remove base ones. Unknown keys are rejected. The merged result is rejected on conflicts: a host both allowed and denied, an allowed IP inside a denied range, the same HTTP rule both allowed and denied, or a Claude permission in more than one of allow/ask/deny. `$PROJECT`, `$OWNER` and `$REPO` are replaced as plain text, never evaluated. With `[project.vcs] provider = "github"`, the git fetch/push rules for that one repository are generated automatically. Each tool in `tools.toml` brings its own network rules and requirements.
 
