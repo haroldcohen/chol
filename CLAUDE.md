@@ -8,6 +8,10 @@ sandman-mvp generates a locked-down Docker Sandbox (`sbx`) kit for running Claud
 
 This repo is the beta/MVP of a product called Sandman. Features will be added gradually, and the code will move step by step toward a cleaner version. Expect rough edges.
 
+## Git workflow
+
+Trunk-based: small changes, pushed often. While the project is an MVP without tests, `develop` is the trunk and `main` only receives releases: never commit directly to `main`. Once the project is clean, `main` will become the trunk, with releases cut from it.
+
 ## Commands
 
 There is no build, test suite or linter config. The generator is bash plus one standard-library Python script (Python 3.11+, `tomllib`).
