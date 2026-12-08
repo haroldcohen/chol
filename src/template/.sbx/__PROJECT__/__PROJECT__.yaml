@@ -1,0 +1,14 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: __PROJECT__
+description: Docker sandbox for __PROJECT__
+
+# Tools from lib/tools.toml (images pinned by digest by make-sandbox.sh)
+# @KIT:BUILD@
+
+capabilities:
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./__PROJECT__-context.md

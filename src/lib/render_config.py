@@ -1,0 +1,1442 @@
+"""Render a sandbox config into the generated package.
+
+The config file is required: it names the project ([project] name) and its
+version control ([project.vcs] provider = "github" with a url, or "none"). The base (lib/policy.base.toml, template .claude/settings.json) is merged
+with it. A config can only add rules: base rules are never removed. The merged result
+is rejected if:
+
+- a denied host is also allowed (as a host or by an HTTP allow rule);
+- an allowed IP or range lies inside a denied range;
+- the same HTTP rule is both allowed and denied;
+- the same Claude permission rule is in more than one of allow / ask / deny.
+
+Variables in any string value (base and config) are replaced as plain text, never
+evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
+"$REPO" (from [project.vcs] url). Using "$OWNER" or "$REPO" without them is rejected.
+
+Usage (called by make-sandbox.sh):
+
+    python3 -I lib/render_config.py name CONFIG_TOML
+    python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR
+
+`name` prints the validated project name. `render` rewrites, under OUTPUT_DIR,
+scripts/sbx-policy.sh, .claude/settings.json, the kit's build block, the tool
+install steps of scripts/sbx-create.sh and the __VCS_PROVIDER__, __GIT_NAME__,
+__GIT_EMAIL__, __REPO_URL__ and __REPO_SLUG__ placeholders (single-quoted in .sh
+files). With provider "github", the GitHub network rules are generated.
+Tools named in [project.tools] come from TOOLS_TOML (the catalog); their images
+are pinned by digest with `docker buildx imagetools inspect`.
+Requires Python 3.11+ (tomllib). Standard library only.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial, reduce
+from itertools import chain, product
+from pathlib import Path
+from typing import Any, Literal, TypeAlias, TypeVar
+
+T = TypeVar("T")
+Decision: TypeAlias = Literal["allow", "deny"]
+Table: TypeAlias = Mapping[str, Any]
+IpNetwork: TypeAlias = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+DECISIONS: tuple[Decision, ...] = ("allow", "deny")
+PERMISSION_LISTS = ("allow", "ask", "deny")
+METHOD_GROUPS: Mapping[str, tuple[str, ...]] = {
+    "any": ("ANY",),
+    "get": ("GET",),
+    "head": ("HEAD",),
+    "options": ("OPTIONS",),
+    "delete": ("DELETE",),
+    "put": ("PUT",),
+    "post": ("POST",),
+    "patch": ("PATCH",),
+    "3p": ("PUT", "POST", "PATCH"),
+    "3pd": ("PUT", "POST", "PATCH", "DELETE"),
+}
+WILDCARD_PREFIXES = ("**.", "*.")
+HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
+# Restricted on purpose: values end up in a bash script.
+HTTP_PATH = re.compile(r"/[A-Za-z0-9._~*%+/-]*")
+# Broadest IP ranges an allow rule may open.
+MIN_ALLOW_PREFIX: Mapping[int, int] = {4: 8, 6: 16}
+# "Tool(specifier)" or a specific MCP tool "mcp__server__tool".
+PERMISSION_RULE = re.compile(r"(?P<tool>[A-Za-z][A-Za-z0-9_]*)(\((?P<spec>.*)\))?")
+SPECIFIC_MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
+CATCH_ALL_SPECIFIER = re.compile(r"[\s*:/.]*")
+
+PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+PROJECT_VARIABLE = "$PROJECT"
+REPOSITORY_VARIABLES = ("$OWNER", "$REPO")
+GITHUB_REPOSITORY = (
+    re.compile(r"git@github\.com:(?P<slug>[A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(\.git)?"),
+    re.compile(r"https://github\.com/(?P<slug>[A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(\.git)?/?"),
+)
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+MAX_GIT_NAME_LENGTH = 100
+VCS_PROVIDERS = ("github", "none")
+
+TOOL_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+IMAGE_REFERENCE = re.compile(r"[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*:[A-Za-z0-9._-]+")
+ABSOLUTE_PATH = re.compile(r"(/[A-Za-z0-9._-]+)+")
+UV_TOOL_SPEC = re.compile(r"[A-Za-z0-9._-]+==[A-Za-z0-9._+!-]+")
+GO_MODULE_VERSION = re.compile(r"[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@v[0-9][A-Za-z0-9.+-]*")
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+TOOL_KEYS = ("image", "copy", "uv_tool", "go_install", "requires", "command", "network")
+KIT_BUILD_MARKER = "# @KIT:BUILD@"
+TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
+
+MARKERS: Mapping[str, str] = {
+    "ALLOW_HOSTS": "  # @POLICY:ALLOW_HOSTS@",
+    "DENY_HOSTS": "  # @POLICY:DENY_HOSTS@",
+    "HTTP_RULES": "  # @POLICY:HTTP_RULES@",
+}
+MARKER_NAMES: Mapping[str, str] = {line: name for name, line in MARKERS.items()}
+
+
+# --- Functional helpers -------------------------------------------------------
+
+
+def pipe(*funcs: Callable[..., Any]) -> Callable[..., Any]:
+    """Provides with piped functional composition.
+
+    :param funcs: A series of callables that will be executed from first to last when called.
+    :return: A piped composite function.
+    """
+    return reduce(_compose, reversed(funcs))
+
+
+def _compose(g: Callable[..., Any], f: Callable[..., Any]) -> Callable[..., Any]:  # pylint: disable=invalid-name
+    """Provides with a composite function where the result of f will be passed to g."""
+
+    def h(*args: Any) -> Any:  # pylint: disable=invalid-name
+        return g(f(*args))
+
+    return h
+
+
+def unique(items: Iterable[T]) -> tuple[T, ...]:
+    """Items without duplicates, first occurrence order kept."""
+    return tuple(dict.fromkeys(items))
+
+
+def flatten(groups: Iterable[Iterable[T]]) -> tuple[T, ...]:
+    """Concatenate groups into one tuple."""
+    return tuple(chain.from_iterable(groups))
+
+
+# --- Domain types -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Something wrong in a config file or in the merged config."""
+
+    source: str
+    location: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.source}: {self.location}: {self.message}"
+
+
+Problems: TypeAlias = tuple[Problem, ...]
+
+
+@dataclass(frozen=True)
+class Context:
+    """Where a value comes from, for problem messages."""
+
+    source: str
+    location: str
+
+    def at(self, key: str | int) -> Context:
+        """The context of a child key or list index."""
+        if isinstance(key, int):
+            return Context(self.source, f"{self.location}[{key}]")
+        return Context(self.source, f"{self.location}.{key}" if self.location else key)
+
+    def problem(self, message: str) -> Problems:
+        """A single problem at this location."""
+        return (Problem(self.source, self.location or "(root)", message),)
+
+
+@dataclass(frozen=True)
+class HttpRule:
+    """One sbx HTTP rule: a decision for one method (and optional path) on a host."""
+
+    decision: Decision
+    host: str
+    method: str
+    path: str | None
+
+
+@dataclass(frozen=True)
+class NetworkPolicy:
+    """Network rules, as rendered into sbx-policy.sh."""
+
+    allow_hosts: tuple[str, ...] = ()
+    deny_hosts: tuple[str, ...] = ()
+    allow_networks: tuple[str, ...] = ()
+    deny_networks: tuple[str, ...] = ()
+    http_rules: tuple[HttpRule, ...] = ()
+
+
+@dataclass(frozen=True)
+class ClaudePermissions:
+    """Claude Code permission rules, as merged into .claude/settings.json."""
+
+    allow: tuple[str, ...] = ()
+    ask: tuple[str, ...] = ()
+    deny: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Repository:
+    """The project's GitHub repository."""
+
+    url: str
+    slug: str
+
+
+@dataclass(frozen=True)
+class ProjectSettings:
+    """Single-valued project settings: a later file overrides an earlier one."""
+
+    vcs_provider: str | None = None
+    repository: Repository | None = None
+    git_name: str | None = None
+    git_email: str | None = None
+
+
+@dataclass(frozen=True)
+class SandboxConfig:
+    """Everything a config file can add."""
+
+    network: NetworkPolicy = NetworkPolicy()
+    claude: ClaudePermissions = ClaudePermissions()
+    project: ProjectSettings = ProjectSettings()
+    tools: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """A parsed fragment: the config it yields and the problems found."""
+
+    config: SandboxConfig
+    problems: Problems
+
+
+# --- Merging (pure) -----------------------------------------------------------
+
+
+def merge_network(first: NetworkPolicy, second: NetworkPolicy) -> NetworkPolicy:
+    """Union of two network policies, duplicates removed, first's order kept."""
+    return NetworkPolicy(
+        allow_hosts=unique(chain(first.allow_hosts, second.allow_hosts)),
+        deny_hosts=unique(chain(first.deny_hosts, second.deny_hosts)),
+        allow_networks=unique(chain(first.allow_networks, second.allow_networks)),
+        deny_networks=unique(chain(first.deny_networks, second.deny_networks)),
+        http_rules=unique(chain(first.http_rules, second.http_rules)),
+    )
+
+
+def merge_claude(first: ClaudePermissions, second: ClaudePermissions) -> ClaudePermissions:
+    """Union of two permission sets, duplicates removed, first's order kept."""
+    return ClaudePermissions(
+        allow=unique(chain(first.allow, second.allow)),
+        ask=unique(chain(first.ask, second.ask)),
+        deny=unique(chain(first.deny, second.deny)),
+    )
+
+
+def merge_project(first: ProjectSettings, second: ProjectSettings) -> ProjectSettings:
+    """Each value of second, when set, replaces the one of first."""
+    return ProjectSettings(
+        vcs_provider=second.vcs_provider or first.vcs_provider,
+        repository=second.repository or first.repository,
+        git_name=second.git_name or first.git_name,
+        git_email=second.git_email or first.git_email,
+    )
+
+
+def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
+    """Union of the configs, concatenation of the problems."""
+    config = SandboxConfig(
+        network=merge_network(first.config.network, second.config.network),
+        claude=merge_claude(first.config.claude, second.config.claude),
+        project=merge_project(first.config.project, second.config.project),
+        tools=unique(chain(first.config.tools, second.config.tools)),
+    )
+    return Parsed(config, first.problems + second.problems)
+
+
+def combine(parts: Iterable[Parsed]) -> Parsed:
+    """Merge parsed fragments into one."""
+    return reduce(merge_parsed, parts, Parsed(SandboxConfig(), ()))
+
+
+def only_problems(problems: Problems) -> Parsed:
+    """A fragment that adds no rule, only problems."""
+    return Parsed(SandboxConfig(), problems)
+
+
+def with_network(policy: NetworkPolicy, problems: Problems) -> Parsed:
+    """A fragment that adds network rules."""
+    return Parsed(SandboxConfig(network=policy), problems)
+
+
+# --- Generic structure checks (pure) ------------------------------------------
+
+
+def unknown_keys(table: Table, allowed: Iterable[str], context: Context) -> Problems:
+    """One problem per key of table that is not in allowed."""
+    accepted = frozenset(allowed)
+    return flatten(context.at(key).problem("unknown key") for key in table if key not in accepted)
+
+
+def child_table(table: Table, key: str, context: Context) -> tuple[Table, Problems]:
+    """The sub-table at key (empty if absent), or a problem if it is not a table."""
+    value = table.get(key, {})
+    if isinstance(value, Mapping):
+        return value, ()
+    return {}, context.at(key).problem("must be a table")
+
+
+def child_list(table: Table, key: str, context: Context) -> tuple[Sequence[Any], Problems]:
+    """The list at key (empty if absent), or a problem if it is not a list."""
+    value = table.get(key, [])
+    if isinstance(value, list):
+        return value, ()
+    return [], context.at(key).problem("must be a list")
+
+
+def strings_of(values: Sequence[Any]) -> tuple[str, ...]:
+    """The string values of a list (others are reported separately)."""
+    return tuple(value for value in values if isinstance(value, str))
+
+
+def string_problems(values: Sequence[Any], context: Context) -> Problems:
+    """One problem per value that is not a string."""
+    return flatten(context.at(i).problem("must be a string") for i, v in enumerate(values) if not isinstance(v, str))
+
+
+# --- Host values (pure) -------------------------------------------------------
+
+
+def host_name(host: str) -> str:
+    """The host without its port."""
+    return host.partition(":")[0]
+
+
+def is_ip_address(value: str) -> bool:
+    """Whether value parses as an IPv4 or IPv6 address."""
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def port_problems(host: str, context: Context) -> Problems:
+    """A problem if host has an invalid port."""
+    _, separator, port = host.partition(":")
+    if not separator or (port.isdigit() and 1 <= int(port) <= 65535):
+        return ()
+    return context.problem(f"invalid port in {host!r}")
+
+
+def name_problems(name: str, wildcard_allowed: bool, context: Context) -> Problems:
+    """Problems with a host name, wildcard prefix included."""
+    prefix = next((p for p in WILDCARD_PREFIXES if name.startswith(p)), "")
+    if is_ip_address(name):
+        return context.problem(f"IP addresses go in [policy.network.ip], not in host rules: {name!r}")
+    if prefix and not wildcard_allowed:
+        return context.problem(f"wildcards are not accepted in allow rules: {name!r}")
+    if HOSTNAME.fullmatch(name[len(prefix) :]):
+        return ()
+    return context.problem(f"not a valid host name: {name!r}")
+
+
+def host_problems(value: Any, wildcard_allowed: bool, context: Context) -> Problems:
+    """Problems with a "host" or "host:port" value."""
+    if not isinstance(value, str):
+        return context.problem("must be a string")
+    return name_problems(host_name(value), wildcard_allowed, context) + port_problems(value, context)
+
+
+def path_problems(value: Any, context: Context) -> Problems:
+    """Problems with an HTTP path pattern."""
+    if not isinstance(value, str):
+        return context.problem("must be a string")
+    if not HTTP_PATH.fullmatch(value):
+        return context.problem(f"invalid path {value!r}: must start with '/', letters, digits and ._~*%+/- only")
+    if "//" in value or "/./" in value or "/../" in value or value.endswith(("/.", "/..")):
+        return context.problem(f"path {value!r} is not canonical")
+    return ()
+
+
+# --- IP values (pure) ---------------------------------------------------------
+
+
+def parse_network(value: str) -> IpNetwork | None:
+    """The IP network for an address or CIDR range, or None if invalid."""
+    try:
+        return ipaddress.ip_network(value, strict=True)
+    except ValueError:
+        return None
+
+
+def network_problems(value: Any, decision: Decision, context: Context) -> Problems:
+    """Problems with an IP address or CIDR range (allow ranges must not be too broad)."""
+    if not isinstance(value, str):
+        return context.problem("must be a string")
+    network = parse_network(value)
+    if network is None:
+        return context.problem(f"invalid IP address or range {value!r}")
+    minimum = MIN_ALLOW_PREFIX[network.version]
+    if decision == "allow" and network.prefixlen < minimum:
+        return context.problem(f"allow range {value!r} is too broad (at most /{minimum} for IPv{network.version})")
+    return ()
+
+
+# --- Network sections (pure) --------------------------------------------------
+
+
+def parse_hosts(section: Table, context: Context) -> Parsed:
+    """[policy.network.hosts]: allow (explicit hosts) and deny (wildcards allowed)."""
+    allow, allow_problems = child_list(section, "allow", context)
+    deny, deny_problems = child_list(section, "deny", context)
+    problems = (
+        unknown_keys(section, DECISIONS, context)
+        + allow_problems
+        + deny_problems
+        + flatten(host_problems(v, False, context.at("allow").at(i)) for i, v in enumerate(allow))
+        + flatten(host_problems(v, True, context.at("deny").at(i)) for i, v in enumerate(deny))
+    )
+    policy = NetworkPolicy(
+        allow_hosts=tuple(v.lower() for v in strings_of(allow)),
+        deny_hosts=tuple(v.lower() for v in strings_of(deny)),
+    )
+    return with_network(policy, problems)
+
+
+def http_entry_problems(entry: Any, decision: Decision, context: Context) -> Problems:
+    """Problems with one { host, path? } entry."""
+    if not isinstance(entry, Mapping):
+        return context.problem('must be a table like { host = "...", path = "..." }')
+    if "host" not in entry:
+        return context.problem("missing host")
+    return (
+        unknown_keys(entry, ("host", "path"), context)
+        + host_problems(entry["host"], decision == "deny", context.at("host"))
+        + (path_problems(entry["path"], context.at("path")) if "path" in entry else ())
+    )
+
+
+@dataclass(frozen=True)
+class HttpEntry:
+    """One { host, path? } entry of a method key, with its problems."""
+
+    methods: tuple[str, ...]
+    value: Any
+    problems: Problems
+
+
+def http_entries(section: Table, decision: Decision, context: Context) -> tuple[HttpEntry, ...]:
+    """Every entry of every method key, checked."""
+    return tuple(
+        HttpEntry(METHOD_GROUPS[key], entry, http_entry_problems(entry, decision, context.at(key).at(index)))
+        for key in METHOD_GROUPS
+        for index, entry in enumerate(child_list(section, key, context)[0])
+    )
+
+
+def http_rules_of(entry: Mapping[str, Any], decision: Decision, methods: tuple[str, ...]) -> tuple[HttpRule, ...]:
+    """The sbx HTTP rules of a valid entry, one per method."""
+    path = entry.get("path")
+    host = str(entry["host"]).lower()
+    return tuple(HttpRule(decision, host, method, path if isinstance(path, str) else None) for method in methods)
+
+
+def parse_http_decision(section: Table, decision: Decision, context: Context) -> Parsed:
+    """[policy.network.http.rules.<decision>]: method key -> list of entries."""
+    entries = http_entries(section, decision, context)
+    rules = flatten(http_rules_of(e.value, decision, e.methods) for e in entries if not e.problems)
+    problems = (
+        unknown_keys(section, METHOD_GROUPS, context)
+        + flatten(child_list(section, key, context)[1] for key in METHOD_GROUPS)
+        + flatten(e.problems for e in entries)
+    )
+    return with_network(NetworkPolicy(http_rules=rules), problems)
+
+
+def parse_ip(section: Table, context: Context) -> Parsed:
+    """[policy.network.ip]: allow and deny, IP addresses and CIDR ranges."""
+    lists = {decision: child_list(section, decision, context) for decision in DECISIONS}
+    value_problems = flatten(
+        network_problems(value, decision, context.at(decision).at(index))
+        for decision in DECISIONS
+        for index, value in enumerate(lists[decision][0])
+    )
+    valid = {
+        decision: tuple(
+            str(parse_network(v))
+            for i, v in enumerate(lists[decision][0])
+            if not network_problems(v, decision, context.at(decision).at(i))
+        )
+        for decision in DECISIONS
+    }
+    problems = unknown_keys(section, DECISIONS, context) + flatten(lists[d][1] for d in DECISIONS) + value_problems
+    return with_network(NetworkPolicy(allow_networks=valid["allow"], deny_networks=valid["deny"]), problems)
+
+
+def parse_network_section(network: Table, context: Context) -> Parsed:
+    """[policy.network]: hosts, http.rules.{allow,deny}, ip."""
+    hosts, hosts_problems = child_table(network, "hosts", context)
+    http, http_problems = child_table(network, "http", context)
+    rules, rules_problems = child_table(http, "rules", context.at("http"))
+    ip, ip_problems = child_table(network, "ip", context)
+    rules_ctx = context.at("http").at("rules")
+    decisions = tuple((decision, *child_table(rules, decision, rules_ctx)) for decision in DECISIONS)
+    structure = only_problems(
+        unknown_keys(network, ("hosts", "http", "ip"), context)
+        + hosts_problems
+        + http_problems
+        + unknown_keys(http, ("rules",), context.at("http"))
+        + rules_problems
+        + unknown_keys(rules, DECISIONS, rules_ctx)
+        + ip_problems
+        + flatten(problems for _, _, problems in decisions)
+    )
+    return combine(
+        (
+            structure,
+            parse_hosts(hosts, context.at("hosts")),
+            *(parse_http_decision(table, decision, rules_ctx.at(decision)) for decision, table, _ in decisions),
+            parse_ip(ip, context.at("ip")),
+        )
+    )
+
+
+# --- Claude permissions (pure) ------------------------------------------------
+
+
+def allow_rule_problems(rule: str, context: Context) -> Problems:
+    """An allow rule must name a specific scope: no bare tool, no catch-all specifier."""
+    if rule.startswith("mcp__"):
+        if SPECIFIC_MCP_TOOL.fullmatch(rule):
+            return ()
+        return context.problem(f"allow rule {rule!r} must name one MCP tool (mcp__server__tool), no wildcard")
+    match = PERMISSION_RULE.fullmatch(rule)
+    if match is None:
+        return context.problem(f"not a permission rule: {rule!r}")
+    specifier = match.group("spec")
+    if specifier is None:
+        return context.problem(f"allow rule {rule!r} is too broad: name a scope, e.g. {rule}(git status:*)")
+    if CATCH_ALL_SPECIFIER.fullmatch(specifier):
+        return context.problem(f"allow rule {rule!r} is too broad: catch-all specifier")
+    return ()
+
+
+def rule_problems(rule: str, list_name: str, context: Context) -> Problems:
+    """Problems with one permission rule of the given list."""
+    if not rule.strip():
+        return context.problem("empty rule")
+    return allow_rule_problems(rule, context) if list_name == "allow" else ()
+
+
+def parse_claude(permissions: Table, context: Context) -> Parsed:
+    """[project.agents.claude.permissions]: allow, ask, deny lists of rules."""
+    lists = {name: child_list(permissions, name, context) for name in PERMISSION_LISTS}
+    problems = (
+        unknown_keys(permissions, PERMISSION_LISTS, context)
+        + flatten(lists[name][1] for name in PERMISSION_LISTS)
+        + flatten(string_problems(lists[name][0], context.at(name)) for name in PERMISSION_LISTS)
+        + flatten(
+            rule_problems(rule, name, context.at(name).at(index))
+            for name in PERMISSION_LISTS
+            for index, rule in enumerate(lists[name][0])
+            if isinstance(rule, str)
+        )
+    )
+    claude = ClaudePermissions(**{name: strings_of(lists[name][0]) for name in PERMISSION_LISTS})
+    return Parsed(SandboxConfig(claude=claude), problems)
+
+
+def repository_of(url: str) -> Repository | None:
+    """The repository for a GitHub SSH or HTTPS URL, or None if not one."""
+    matches = (pattern.fullmatch(url) for pattern in GITHUB_REPOSITORY)
+    match = next((m for m in matches if m is not None), None)
+    return Repository(url, match.group("slug")) if match else None
+
+
+def parse_vcs(section: Table, context: Context) -> Parsed:
+    """[project.vcs]: provider ("github" needs a url, "none" takes none)."""
+    if not section:
+        return only_problems(())
+    provider, url = section.get("provider"), section.get("url")
+    structure = unknown_keys(section, ("provider", "url"), context)
+    if provider not in VCS_PROVIDERS:
+        return only_problems(structure + context.at("provider").problem(f"must be one of {', '.join(VCS_PROVIDERS)}"))
+    if provider == "none":
+        url_problems = context.at("url").problem('only applies to provider "github"') if url is not None else ()
+        return Parsed(SandboxConfig(project=ProjectSettings(vcs_provider="none")), structure + url_problems)
+    repository = repository_of(url) if isinstance(url, str) else None
+    if repository is None:
+        message = "must be a GitHub URL: git@github.com:owner/repo.git or https://github.com/owner/repo"
+        settings = ProjectSettings(vcs_provider="github")
+        return Parsed(SandboxConfig(project=settings), structure + context.at("url").problem(message))
+    settings = ProjectSettings(vcs_provider="github", repository=repository)
+    return Parsed(SandboxConfig(project=settings), structure)
+
+
+def git_name_problems(value: Any, context: Context) -> Problems:
+    """A git user name: printable, single line, not too long."""
+    if not isinstance(value, str) or not value.strip():
+        return context.problem("must be a non-empty string")
+    if not value.isprintable() or len(value) > MAX_GIT_NAME_LENGTH:
+        return context.problem(f"must be printable and at most {MAX_GIT_NAME_LENGTH} characters")
+    return ()
+
+
+def git_email_problems(value: Any, context: Context) -> Problems:
+    """A git user email."""
+    if isinstance(value, str) and len(value) <= 254 and EMAIL.fullmatch(value):
+        return ()
+    return context.problem(f"not a valid email: {value!r}")
+
+
+def parse_agent_git(section: Table, context: Context) -> Parsed:
+    """[project.agents.claude.git]: name and email of the agent's commits."""
+    name, email = section.get("name"), section.get("email")
+    problems = (
+        unknown_keys(section, ("name", "email"), context)
+        + (git_name_problems(name, context.at("name")) if name is not None else ())
+        + (git_email_problems(email, context.at("email")) if email is not None else ())
+    )
+    settings = ProjectSettings(
+        git_name=name if isinstance(name, str) and not git_name_problems(name, context) else None,
+        git_email=email if isinstance(email, str) and not git_email_problems(email, context) else None,
+    )
+    return Parsed(SandboxConfig(project=settings), problems)
+
+
+def parse_tools_request(section: Table, context: Context) -> Parsed:
+    """[project.tools]: install = list of tool names (checked against the catalog later)."""
+    names, list_problems = child_list(section, "install", context)
+    name_problems_ = flatten(
+        context.at("install").at(i).problem(f"invalid tool name {v!r}")
+        for i, v in enumerate(names)
+        if not (isinstance(v, str) and TOOL_NAME.fullmatch(v))
+    )
+    valid = tuple(v for v in names if isinstance(v, str) and TOOL_NAME.fullmatch(v))
+    problems = unknown_keys(section, ("install",), context) + list_problems + name_problems_
+    return Parsed(SandboxConfig(tools=valid), problems)
+
+
+def identity_without_vcs(vcs: Table, claude: Table, context: Context) -> Problems:
+    """A git identity makes no sense without version control."""
+    if vcs.get("provider") == "none" and "git" in claude:
+        return context.at("git").problem('no git identity with [project.vcs] provider = "none": remove it')
+    return ()
+
+
+def parse_project(project: Table, context: Context) -> Parsed:
+    """[project]: name (read separately), git.repository, agents.claude.{git,permissions}."""
+    vcs, vcs_problems = child_table(project, "vcs", context)
+    tools, tools_problems = child_table(project, "tools", context)
+    agents, agents_problems = child_table(project, "agents", context)
+    claude, claude_problems = child_table(agents, "claude", context.at("agents"))
+    claude_ctx = context.at("agents").at("claude")
+    agent_git, agent_git_problems = child_table(claude, "git", claude_ctx)
+    permissions, permissions_problems = child_table(claude, "permissions", claude_ctx)
+    structure = only_problems(
+        unknown_keys(project, ("name", "vcs", "agents", "tools"), context)
+        + vcs_problems
+        + tools_problems
+        + identity_without_vcs(vcs, claude, claude_ctx)
+        + agents_problems
+        + unknown_keys(agents, ("claude",), context.at("agents"))
+        + claude_problems
+        + unknown_keys(claude, ("git", "permissions"), claude_ctx)
+        + agent_git_problems
+        + permissions_problems
+    )
+    return combine(
+        (
+            structure,
+            parse_vcs(vcs, context.at("vcs")),
+            parse_tools_request(tools, context.at("tools")),
+            parse_agent_git(agent_git, claude_ctx.at("git")),
+            parse_claude(permissions, claude_ctx.at("permissions")),
+        )
+    )
+
+
+# --- Project name and $PROJECT (pure) -----------------------------------------
+
+
+def project_name_of(source: str, document: Table) -> tuple[str | None, Problems]:
+    """The validated [project] name of a config document."""
+    context = Context(source, "project.name")
+    project = document.get("project", {})
+    name = project.get("name") if isinstance(project, Mapping) else None
+    if name is None:
+        return None, context.problem("required: the project name (no longer a command-line argument)")
+    if not isinstance(name, str) or not PROJECT_NAME.fullmatch(name):
+        return None, context.problem(f"invalid {name!r}: lowercase letters, digits, '.', '_' or '-'")
+    return name, ()
+
+
+def replace_variable(text: str, variable: tuple[str, str]) -> str:
+    """text with one variable replaced by its value."""
+    token, value = variable
+    return text.replace(token, value)
+
+
+def substituted(variables: Mapping[str, str], value: Any) -> Any:
+    """value with every variable replaced in every string, as plain text."""
+    if isinstance(value, str):
+        return reduce(replace_variable, variables.items(), value)
+    if isinstance(value, Mapping):
+        return {key: substituted(variables, item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [substituted(variables, item) for item in value]
+    return value
+
+
+def contains_text(value: Any, token: str) -> bool:
+    """Whether any string in value contains token."""
+    if isinstance(value, str):
+        return token in value
+    if isinstance(value, Mapping):
+        return any(contains_text(item, token) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_text(item, token) for item in value)
+    return False
+
+
+def repository_variables(document: Table) -> Mapping[str, str]:
+    """$OWNER and $REPO from a config's GitHub url (empty without provider "github")."""
+    project = document.get("project", {})
+    vcs = project.get("vcs", {}) if isinstance(project, Mapping) else {}
+    if not isinstance(vcs, Mapping) or vcs.get("provider") != "github" or not isinstance(vcs.get("url"), str):
+        return {}
+    repository = repository_of(vcs["url"])
+    if repository is None:
+        return {}
+    owner, _, repo = repository.slug.partition("/")
+    return {"$OWNER": owner, "$REPO": repo}
+
+
+def undefined_variable_problems(source: str, document: Table, variables: Mapping[str, str]) -> Problems:
+    """$OWNER / $REPO used where no GitHub repository defines them."""
+    return flatten(
+        Context(source, token).problem('used, but only defined with [project.vcs] provider = "github" and a url')
+        for token in REPOSITORY_VARIABLES
+        if token not in variables and contains_text(document, token)
+    )
+
+
+# --- Documents (pure) ---------------------------------------------------------
+
+
+def parse_toml_document(source: str, document: Table) -> Parsed:
+    """Parse a whole TOML config (base or user config)."""
+    root = Context(source, "")
+    policy, policy_problems = child_table(document, "policy", root)
+    network, network_problems_ = child_table(policy, "network", root.at("policy"))
+    project, project_problems = child_table(document, "project", root)
+    structure = only_problems(
+        unknown_keys(document, ("policy", "project"), root)
+        + policy_problems
+        + unknown_keys(policy, ("network",), root.at("policy"))
+        + network_problems_
+        + project_problems
+    )
+    return combine(
+        (
+            structure,
+            parse_network_section(network, root.at("policy").at("network")),
+            parse_project(project, root.at("project")),
+        )
+    )
+
+
+def permission_list(table: Table, name: str) -> tuple[str, ...]:
+    """The string rules of one permission list (empty if absent or not a list)."""
+    values = table.get(name, [])
+    return strings_of(values) if isinstance(values, list) else ()
+
+
+def claude_permissions_of(settings: Table) -> ClaudePermissions:
+    """The permission lists of a parsed .claude/settings.json."""
+    permissions = settings.get("permissions", {})
+    table = permissions if isinstance(permissions, Mapping) else {}
+    return ClaudePermissions(*(permission_list(table, name) for name in PERMISSION_LISTS))
+
+
+# --- Tool catalog (pure) -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CopyStep:
+    """A path copied from a tool image into the kit."""
+
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One catalog entry and how to install it."""
+
+    name: str
+    image: str | None = None
+    copies: tuple[CopyStep, ...] = ()
+    uv_tool: str | None = None
+    go_install: str | None = None
+    command: str | None = None
+    requires: tuple[str, ...] = ()
+    network: NetworkPolicy = NetworkPolicy()
+
+
+Catalog: TypeAlias = Mapping[str, Tool]
+
+
+def pattern_problems(value: Any, pattern: re.Pattern[str], what: str, context: Context) -> Problems:
+    """A problem unless value is a string fully matching pattern."""
+    if isinstance(value, str) and pattern.fullmatch(value):
+        return ()
+    return context.problem(f"invalid {what}: {value!r}")
+
+
+def copy_step_problems(entry: Any, context: Context) -> Problems:
+    """A { from = "/abs", to = "/abs" } entry."""
+    if not isinstance(entry, Mapping):
+        return context.problem('must be a table like { from = "/path", to = "/path" }')
+    return (
+        unknown_keys(entry, ("from", "to"), context)
+        + pattern_problems(entry.get("from"), ABSOLUTE_PATH, "absolute path", context.at("from"))
+        + pattern_problems(entry.get("to"), ABSOLUTE_PATH, "absolute path", context.at("to"))
+    )
+
+
+def install_method_problems(entry: Table, context: Context) -> Problems:
+    """Exactly one install method, each with valid values."""
+    methods = tuple(key for key in ("image", "uv_tool", "go_install") if key in entry)
+    if len(methods) != 1:
+        return context.problem("needs exactly one of image (+ copy), uv_tool, go_install")
+    if methods == ("image",):
+        copies, copies_problems = child_list(entry, "copy", context)
+        return (
+            pattern_problems(entry["image"], IMAGE_REFERENCE, "image (registry/name:tag)", context.at("image"))
+            + copies_problems
+            + (context.at("copy").problem("image tools need at least one copy step") if not copies else ())
+            + flatten(copy_step_problems(c, context.at("copy").at(i)) for i, c in enumerate(copies))
+        )
+    if "copy" in entry:
+        return context.at("copy").problem("copy only applies to image tools")
+    if methods == ("uv_tool",):
+        return pattern_problems(entry["uv_tool"], UV_TOOL_SPEC, "uv tool spec (name==version)", context.at("uv_tool"))
+    return pattern_problems(entry["go_install"], GO_MODULE_VERSION, "go module@vX.Y.Z", context.at("go_install"))
+
+
+def tool_entry_problems(name: str, entry: Any, context: Context) -> Problems:
+    """Problems with one [tools.<name>] entry."""
+    if not TOOL_NAME.fullmatch(name):
+        return context.problem(f"invalid tool name {name!r}")
+    if not isinstance(entry, Mapping):
+        return context.problem("must be a table")
+    requires, requires_problems = child_list(entry, "requires", context)
+    return (
+        unknown_keys(entry, TOOL_KEYS, context)
+        + install_method_problems(entry, context)
+        + requires_problems
+        + flatten(
+            pattern_problems(r, TOOL_NAME, "tool name", context.at("requires").at(i)) for i, r in enumerate(requires)
+        )
+        + (
+            pattern_problems(entry["command"], TOOL_NAME, "command", context.at("command"))
+            if "command" in entry
+            else ()
+        )
+    )
+
+
+def tool_of(name: str, entry: Table, network: NetworkPolicy) -> Tool:
+    """A Tool from a valid catalog entry."""
+    copies = tuple(CopyStep(c["from"], c["to"]) for c in entry.get("copy", ()))
+    return Tool(
+        name=name,
+        image=entry.get("image"),
+        copies=copies,
+        uv_tool=entry.get("uv_tool"),
+        go_install=entry.get("go_install"),
+        command=entry.get("command"),
+        requires=tuple(entry.get("requires", ())),
+        network=network,
+    )
+
+
+def parse_tool(name: str, entry: Any, context: Context) -> tuple[Catalog, Problems]:
+    """One catalog entry, its network rules checked like a config's allow rules."""
+    problems = tool_entry_problems(name, entry, context)
+    if problems or not isinstance(entry, Mapping):
+        return {}, problems
+    network_table, network_problems_ = child_table(entry, "network", context)
+    network = parse_http_decision(network_table, "allow", context.at("network"))
+    all_problems = network_problems_ + network.problems
+    return ({name: tool_of(name, entry, network.config.network)} if not all_problems else {}), all_problems
+
+
+def missing_requirement_problems(catalog: Catalog, source: str) -> Problems:
+    """Every `requires` entry must name a tool of the catalog."""
+    return flatten(
+        Context(source, f"tools.{tool.name}.requires").problem(f"unknown tool {required!r}")
+        for tool in catalog.values()
+        for required in tool.requires
+        if required not in catalog
+    )
+
+
+def merge_catalogs(first: Catalog, second: Catalog) -> Catalog:
+    """Both catalogs' entries (names are unique in a TOML table)."""
+    return {**first, **second}
+
+
+def parse_catalog(source: str, document: Table) -> tuple[Catalog, Problems]:
+    """The whole catalog file."""
+    root = Context(source, "")
+    tools, tools_problems = child_table(document, "tools", root)
+    entries = tuple(parse_tool(name, entry, root.at("tools").at(name)) for name, entry in tools.items())
+    catalog: Catalog = reduce(merge_catalogs, (c for c, _ in entries), {})
+    problems = (
+        unknown_keys(document, ("tools",), root)
+        + tools_problems
+        + flatten(p for _, p in entries)
+        + missing_requirement_problems(catalog, source)
+    )
+    return catalog, problems
+
+
+def with_requirements(catalog: Catalog, name: str, seen: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    """name preceded by everything it requires, dependencies first (cycles cut)."""
+    if name in seen or name not in catalog:
+        return ()
+    required = flatten(with_requirements(catalog, r, seen | {name}) for r in catalog[name].requires)
+    return (*required, name)
+
+
+def resolved_tools(catalog: Catalog, requested: Iterable[str]) -> tuple[Tool, ...]:
+    """The requested tools and their requirements, each once, dependencies first."""
+    names = unique(flatten(with_requirements(catalog, name) for name in requested))
+    return tuple(catalog[name] for name in names)
+
+
+def tool_network(tools: Iterable[Tool]) -> NetworkPolicy:
+    """Union of the network rules the tools need."""
+    return reduce(merge_network, (tool.network for tool in tools), NetworkPolicy())
+
+
+def repository_rules(repository: Repository) -> NetworkPolicy:
+    """Git smart HTTP on github.com for the project's repository only (fetch and push)."""
+    prefixes = (f"/{repository.slug}.git", f"/{repository.slug}")
+    endpoints = (("GET", "info/refs"), ("POST", "git-upload-pack"), ("POST", "git-receive-pack"))
+    return NetworkPolicy(
+        http_rules=tuple(
+            HttpRule("allow", "github.com:443", method, f"{prefix}/{endpoint}")
+            for prefix in prefixes
+            for method, endpoint in endpoints
+        )
+    )
+
+
+def github_rules(repository: Repository) -> NetworkPolicy:
+    """GitHub access for provider "github": git fetch/push for the repository, no API DELETE.
+
+    api.github.com is NOT allowed host-wide: a host-level allow would override every
+    narrower rule. Grant API access with HTTP allow rules in the config instead.
+    """
+    return merge_network(
+        NetworkPolicy(http_rules=(HttpRule("deny", "api.github.com", "DELETE", "/**"),)),
+        repository_rules(repository),
+    )
+
+
+def with_vcs(parsed: Parsed) -> Parsed:
+    """Add the GitHub rules when the provider is "github" (nothing for "none")."""
+    project = parsed.config.project
+    if project.vcs_provider != "github" or project.repository is None:
+        return parsed
+    network = merge_network(github_rules(project.repository), parsed.config.network)
+    config = SandboxConfig(network, parsed.config.claude, project, parsed.config.tools)
+    return Parsed(config, parsed.problems)
+
+
+def with_tools(catalog: Catalog, parsed: Parsed) -> Parsed:
+    """Reject unknown tools and add the network rules of the requested ones."""
+    unknown = flatten(
+        Context("merged config", "project.tools.install").problem(f"unknown tool {name!r} (see lib/tools.toml)")
+        for name in parsed.config.tools
+        if name not in catalog
+    )
+    network = merge_network(parsed.config.network, tool_network(resolved_tools(catalog, parsed.config.tools)))
+    config = SandboxConfig(network, parsed.config.claude, parsed.config.project, parsed.config.tools)
+    return Parsed(config, parsed.problems + unknown)
+
+
+# --- Merged config checks (pure) ----------------------------------------------
+
+
+def denies_host(pattern: str, host: str) -> bool:
+    """Whether a deny host pattern covers host (ports ignored, on purpose)."""
+    denied, target = host_name(pattern), host_name(host)
+    prefix = next((p for p in WILDCARD_PREFIXES if denied.startswith(p)), "")
+    if not prefix:
+        return denied == target
+    domain = denied[len(prefix) :]
+    return target == domain or target.endswith(f".{domain}")
+
+
+def allowed_hosts_with_origin(policy: NetworkPolicy) -> tuple[tuple[str, str], ...]:
+    """Every host the policy allows, with the rule that allows it."""
+    return tuple(
+        chain(
+            ((host, "hosts.allow") for host in policy.allow_hosts),
+            ((rule.host, f"http.rules.allow {rule.method}") for rule in policy.http_rules if rule.decision == "allow"),
+        )
+    )
+
+
+def denied_host_conflicts(policy: NetworkPolicy) -> Problems:
+    """A denied host must not be allowed, neither as a host nor by an HTTP allow rule."""
+    return tuple(
+        Problem("merged config", origin, f"{host!r} is allowed but denied by hosts.deny {pattern!r}")
+        for (host, origin), pattern in product(allowed_hosts_with_origin(policy), policy.deny_hosts)
+        if denies_host(pattern, host)
+    )
+
+
+def is_within(inner: str, outer: str) -> bool:
+    """Whether network inner lies inside (or equals) network outer."""
+    first, second = parse_network(inner), parse_network(outer)
+    if isinstance(first, ipaddress.IPv4Network) and isinstance(second, ipaddress.IPv4Network):
+        return first.subnet_of(second)
+    if isinstance(first, ipaddress.IPv6Network) and isinstance(second, ipaddress.IPv6Network):
+        return first.subnet_of(second)
+    return False
+
+
+def denied_network_conflicts(policy: NetworkPolicy) -> Problems:
+    """An allowed IP or range must not lie inside a denied range (deny would win anyway)."""
+    return tuple(
+        Problem("merged config", "ip.allow", f"{allowed!r} is allowed but inside denied {denied!r}")
+        for allowed, denied in product(policy.allow_networks, policy.deny_networks)
+        if is_within(allowed, denied)
+    )
+
+
+def http_rule_key(rule: HttpRule) -> tuple[str, str, str | None]:
+    """What identifies an HTTP rule regardless of its decision."""
+    return rule.host, rule.method, rule.path
+
+
+def http_rule_conflicts(policy: NetworkPolicy) -> Problems:
+    """The same HTTP rule must not be both allowed and denied."""
+    denied = frozenset(http_rule_key(rule) for rule in policy.http_rules if rule.decision == "deny")
+    return tuple(
+        Problem(
+            "merged config",
+            f"http.rules {rule.method} {rule.host} {rule.path or '(all paths)'}",
+            "both allowed and denied",
+        )
+        for rule in policy.http_rules
+        if rule.decision == "allow" and http_rule_key(rule) in denied
+    )
+
+
+def permission_conflicts(claude: ClaudePermissions) -> Problems:
+    """A Claude permission rule must be in only one of allow / ask / deny."""
+    lists = {"allow": claude.allow, "ask": claude.ask, "deny": claude.deny}
+    return tuple(
+        Problem("merged config", "claude permissions", f"{rule!r} is in both {first} and {second}")
+        for first, second in (("allow", "ask"), ("allow", "deny"), ("ask", "deny"))
+        for rule in lists[first]
+        if rule in lists[second]
+    )
+
+
+def missing_project_settings(project: ProjectSettings) -> Problems:
+    """Settings the merged config must provide (more with provider "github")."""
+    if project.vcs_provider is None:
+        return Context("merged config", "project.vcs.provider").problem('required: "github" or "none"')
+    if project.vcs_provider == "none":
+        return ()
+    required = (
+        (project.repository, "project.vcs.url"),
+        (project.git_name, "project.agents.claude.git.name"),
+        (project.git_email, "project.agents.claude.git.email"),
+    )
+    return flatten(Context("merged config", key).problem("required") for value, key in required if value is None)
+
+
+def checked(parsed: Parsed) -> Parsed:
+    """Add the merged-config conflicts and missing settings to the problems."""
+    network, claude = parsed.config.network, parsed.config.claude
+    conflicts = (
+        denied_host_conflicts(network)
+        + denied_network_conflicts(network)
+        + http_rule_conflicts(network)
+        + permission_conflicts(claude)
+        + missing_project_settings(parsed.config.project)
+    )
+    return Parsed(parsed.config, parsed.problems + conflicts)
+
+
+# --- Rendering (pure) ---------------------------------------------------------
+
+
+def bash_quoted(value: str) -> str:
+    """Always single-quoted bash string, any embedded quote escaped."""
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def http_rule_entry(rule: HttpRule) -> str:
+    """The "decision|host|METHOD|path" form read by sbx-policy.sh."""
+    return f"{rule.decision}|{rule.host}|{rule.method}|{rule.path or ''}"
+
+
+def array_lines(values: Iterable[str]) -> str:
+    """Bash array lines, each value single-quoted."""
+    return "\n".join(f"  {bash_quoted(value)}" for value in values)
+
+
+def rendered_arrays(policy: NetworkPolicy) -> Mapping[str, str]:
+    """Marker name -> lines that replace it."""
+    return {
+        "ALLOW_HOSTS": array_lines(chain(policy.allow_hosts, policy.allow_networks)),
+        "DENY_HOSTS": array_lines(chain(policy.deny_hosts, policy.deny_networks)),
+        "HTTP_RULES": array_lines(map(http_rule_entry, policy.http_rules)),
+    }
+
+
+def marker_problems(script: str) -> Problems:
+    """Each marker must appear exactly once in the policy script."""
+    lines = script.split("\n")
+    return flatten(
+        Context("policy script", name).problem(f"marker {marker.strip()!r} must appear exactly once")
+        for name, marker in MARKERS.items()
+        if lines.count(marker) != 1
+    )
+
+
+def render_line(replacements: Mapping[str, str], line: str) -> tuple[str, ...]:
+    """A marker line becomes its array lines (nothing if empty); other lines stay."""
+    name = MARKER_NAMES.get(line)
+    if name is None:
+        return (line,)
+    return (replacements[name],) if replacements[name] else ()
+
+
+def render_policy_script(script: str, policy: NetworkPolicy) -> str:
+    """The script with every marker line replaced by its array lines."""
+    render = partial(render_line, rendered_arrays(policy))
+    return "\n".join(chain.from_iterable(map(render, script.split("\n"))))
+
+
+def render_claude_settings(settings: Table, claude: ClaudePermissions) -> str:
+    """The settings JSON with the merged permission lists, everything else unchanged."""
+    current = settings.get("permissions", {})
+    permissions = current if isinstance(current, Mapping) else {}
+    merged = {**permissions, "allow": list(claude.allow), "ask": list(claude.ask), "deny": list(claude.deny)}
+    return json.dumps({**settings, "permissions": merged}, indent=2) + "\n"
+
+
+def stage_name(tool: Tool) -> str:
+    """Build stage of a tool image in the kit's Dockerfile."""
+    return f"tool-{tool.name}"
+
+
+def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
+    """The kit's `build:` block copying image tools, or "" if there is none."""
+    pinned = tuple(images)
+    if not pinned:
+        return ""
+    stages = (f"  FROM {tool.image}@{digest} AS {stage_name(tool)}" for tool, digest in pinned)
+    copies = (
+        f"  COPY --from={stage_name(tool)} {step.source} {step.target}" for tool, _ in pinned for step in tool.copies
+    )
+    return "\n".join(("build: |", "  # syntax=docker/dockerfile:1", *stages, "  FROM scratch", *copies))
+
+
+def install_command(tool: Tool) -> str:
+    """The sbx-create.sh line installing an in-sandbox tool (values single-quoted)."""
+    if tool.uv_tool:
+        return f'sbx exec "$SANDBOX" -- uv tool install {bash_quoted(tool.uv_tool)}'
+    module = bash_quoted(tool.go_install or "")
+    return f"""sbx exec "$SANDBOX" -- sh -c 'GOBIN="$HOME/.local/bin" exec go install "$1"' sh {module}"""
+
+
+def path_check(tool: Tool) -> str:
+    """A warning if an installed command is not on the sandbox's PATH."""
+    command = bash_quoted(tool.command or tool.name)
+    warning = bash_quoted(f"WARNING: {tool.command or tool.name} installed but not on PATH (add ~/.local/bin to PATH)")
+    return f"""sbx exec "$SANDBOX" -- sh -c 'command -v "$1" >/dev/null' sh {command} || echo {warning} >&2"""
+
+
+def tools_install_block(tools: Iterable[Tool]) -> str:
+    """The sbx-create.sh lines installing in-sandbox tools, or "" if there is none."""
+    installed = tuple(tool for tool in tools if tool.uv_tool or tool.go_install)
+    if not installed:
+        return ""
+    names = " ".join(tool.name for tool in installed)
+    return "\n".join(
+        (f'echo "== Installing tools: {names}"', *map(install_command, installed), *map(path_check, installed))
+    )
+
+
+def replace_marker(text: str, marker: str, block: str) -> str:
+    """text with the marker line replaced by block (removed if block is empty)."""
+    lines = text.split("\n")
+    return "\n".join(chain.from_iterable(((block,) if block else ()) if line == marker else (line,) for line in lines))
+
+
+def single_marker_problems(text: str, marker: str, where: str) -> Problems:
+    """A problem unless marker appears exactly once as a line of text."""
+    if text.split("\n").count(marker) == 1:
+        return ()
+    return Context(where, marker).problem("marker must appear exactly once")
+
+
+def placeholder_values(project: ProjectSettings) -> Mapping[str, str]:
+    """Placeholder -> value (all present once missing_project_settings passed)."""
+    repository = project.repository or Repository("", "")
+    github = project.vcs_provider == "github"
+    return {
+        "__VCS_PROVIDER__": project.vcs_provider or "none",
+        "__GIT_NAME__": (project.git_name or "") if github else "",
+        "__GIT_EMAIL__": (project.git_email or "") if github else "",
+        "__REPO_URL__": repository.url,
+        "__REPO_SLUG__": repository.slug,
+    }
+
+
+def replace_placeholder(quote: Callable[[str], str], text: str, placeholder: tuple[str, str]) -> str:
+    """text with one placeholder replaced by its (quoted) value."""
+    token, value = placeholder
+    return text.replace(token, quote(value))
+
+
+def render_placeholders(text: str, values: Mapping[str, str], quote: Callable[[str], str]) -> str:
+    """text with every placeholder replaced by its (quoted) value."""
+    return reduce(partial(replace_placeholder, quote), values.items(), text)
+
+
+def identity(value: str) -> str:
+    """Leave value unchanged."""
+    return value
+
+
+def quoting_for(path: Path) -> Callable[[str], str]:
+    """Shell scripts get single-quoted values; other files the raw value."""
+    return bash_quoted if path.suffix == ".sh" else identity
+
+
+# --- Input / output (impure edges) --------------------------------------------
+
+
+class ConfigError(Exception):
+    """A config or target file cannot be read or parsed."""
+
+
+def read_toml(path: Path) -> Table:
+    """Parse a TOML file, raising ConfigError if it is missing or invalid."""
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except FileNotFoundError as error:
+        raise ConfigError(f"{path} not found") from error
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"cannot read {path}: {error}") from error
+
+
+def read_json_table(path: Path) -> Table:
+    """Parse a JSON object file, raising ConfigError if it is missing or invalid."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ConfigError(f"cannot read {path}: {error}") from error
+    if not isinstance(document, Mapping):
+        raise ConfigError(f"{path} must contain a JSON object")
+    return document
+
+
+def read_text(path: Path) -> str:
+    """Read a text file, raising ConfigError on failure."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigError(f"cannot read {path}: {error}") from error
+
+
+def read_document(path: Path, variables: Mapping[str, str]) -> tuple[str, Table]:
+    """A TOML file, with its variables replaced, and its path as source name."""
+    document: Table = substituted(variables, read_toml(path))
+    return str(path), document
+
+
+def parse_named_document(named: tuple[str, Table]) -> Parsed:
+    """Parse a (source name, document) pair."""
+    return parse_toml_document(*named)
+
+
+def load_config(
+    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog
+) -> Parsed:
+    """Base Claude permissions + base TOML + config + tool rules, merged and checked."""
+    base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
+    build: Callable[[Iterable[Path]], Parsed] = pipe(
+        partial(map, partial(read_document, variables=variables)),
+        partial(map, parse_named_document),
+        partial(chain, (base_claude,)),
+        combine,
+        partial(with_tools, catalog),
+        with_vcs,
+        checked,
+    )
+    return build((base, config))
+
+
+def read_project_name(config: Path) -> tuple[str | None, Problems]:
+    """The validated project name of a config file."""
+    return project_name_of(str(config), read_toml(config))
+
+
+def resolve_digest(image: str) -> str:
+    """The registry digest of image, via docker buildx (never falls back to the tag)."""
+    try:
+        result = subprocess.run(
+            ("docker", "buildx", "imagetools", "inspect", image), capture_output=True, text=True, check=False
+        )
+    except FileNotFoundError as error:
+        raise ConfigError("docker not found: needed to pin tool images by digest") from error
+    lines = (line.split() for line in result.stdout.splitlines() if line.startswith("Digest:"))
+    digest = next((fields[1] for fields in lines if len(fields) == 2), "")
+    if result.returncode != 0 or not IMAGE_DIGEST.fullmatch(digest):
+        raise ConfigError(f"cannot resolve the digest of {image} (network? buildx?): {result.stderr.strip()}")
+    print(f"   {image} -> {digest}", file=sys.stderr)
+    return digest
+
+
+def placeholder_files(output: Path) -> tuple[Path, ...]:
+    """Generated text files that may hold placeholders."""
+    return tuple(path for path in sorted(output.rglob("*")) if path.is_file() and path.suffix in (".sh", ".md"))
+
+
+@dataclass(frozen=True)
+class Outputs:
+    """Generated files rewritten by render."""
+
+    policy_script: Path
+    claude_settings: Path
+    kit: Path
+    create_script: Path
+
+
+def outputs_for(output: Path, project: str) -> Outputs:
+    """Where the generated files live under the output directory."""
+    return Outputs(
+        policy_script=output / "scripts" / "sbx-policy.sh",
+        claude_settings=output / ".claude" / "settings.json",
+        kit=output / ".sbx" / project / f"{project}.yaml",
+        create_script=output / "scripts" / "sbx-create.sh",
+    )
+
+
+def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -> Problems:
+    """Check everything, then rewrite the generated files only if there is no problem."""
+    project, name_problems_ = read_project_name(config)
+    if project is None:
+        return name_problems_
+    catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
+    files = outputs_for(output, project)
+    settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
+    kit, create = read_text(files.kit), read_text(files.create_script)
+    raw_config = read_toml(config)
+    with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
+    variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
+    variable_problems = undefined_variable_problems(str(config), raw_config, variables)
+    parsed = load_config(base, config, variables, settings, catalog)
+    problems = (
+        catalog_problems
+        + variable_problems
+        + parsed.problems
+        + marker_problems(script)
+        + single_marker_problems(kit, KIT_BUILD_MARKER, str(files.kit))
+        + single_marker_problems(create, TOOLS_INSTALL_MARKER, str(files.create_script))
+    )
+    if problems:
+        return problems
+    tools = resolved_tools(catalog, parsed.config.tools)
+    images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
+    files.policy_script.write_text(render_policy_script(script, parsed.config.network), encoding="utf-8")
+    files.claude_settings.write_text(render_claude_settings(settings, parsed.config.claude), encoding="utf-8")
+    files.kit.write_text(replace_marker(kit, KIT_BUILD_MARKER, kit_build_block(images)), encoding="utf-8")
+    files.create_script.write_text(
+        replace_marker(create, TOOLS_INSTALL_MARKER, tools_install_block(tools)), encoding="utf-8"
+    )
+    values = placeholder_values(parsed.config.project)
+    for path in placeholder_files(output):
+        path.write_text(render_placeholders(read_text(path), values, quoting_for(path)), encoding="utf-8")
+    return ()
+
+
+def report(problems: Problems) -> int:
+    """Print problems (if any) and return the exit code."""
+    if not problems:
+        return 0
+    print("ERROR: invalid sandbox config:", file=sys.stderr)
+    print("\n".join(f"  - {problem}" for problem in problems), file=sys.stderr)
+    return 1
+
+
+def run_name(config: Path) -> int:
+    """`name` command: print the validated project name."""
+    project, problems = read_project_name(config)
+    if project is None:
+        return report(problems)
+    print(project)
+    return 0
+
+
+USAGE = "usage: render_config.py name CONFIG_TOML | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR"
+
+
+def main(argv: Sequence[str]) -> int:
+    """Dispatch the command and return the exit code."""
+    command, *arguments = argv[1:] or ("",)
+    try:
+        if command == "name" and len(arguments) == 1:
+            return run_name(Path(arguments[0]))
+        if command == "render" and len(arguments) == 4:
+            return report(render_output(*map(Path, arguments)))
+    except ConfigError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

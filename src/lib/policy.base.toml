@@ -1,0 +1,16 @@
+# Base config of every generated sandbox. The --config file is merged on top:
+# it can add rules, never remove these, and can override the git identity.
+# "$PROJECT" is replaced by [project] name from the config.
+# GitHub rules (api.github.com, git fetch/push for the repository) are generated
+# only with [project.vcs] provider = "github"; tool rules come from lib/tools.toml.
+
+# Tools every sandbox gets (lib/tools.toml). A config can only add to this list.
+[project.tools]
+install = ["uv"]
+
+[project.agents.claude.git]
+name = "Claude (sandbox)"
+email = "noreply@anthropic.com"
+
+[policy.network.ip]
+deny = []
