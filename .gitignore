@@ -21,7 +21,7 @@ htmlcov/
 .env.*
 !.env.example
 
-# Generator output (src/make-sandbox.sh): src/<project>-sbx/
+# Generator output, if rendered inside the repo (make-sandbox.sh --output src/<project>-sbx)
 src/*-sbx/
 
 # Editors and OS

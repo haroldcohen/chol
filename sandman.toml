@@ -1,11 +1,11 @@
-# Sandbox config for ./make-sandbox.sh --config <this-file>
+# Sandbox config for ./make-sandbox.sh --config <this-file> --output <new-folder>
 # Rules are added on top of the base (lib/policy.base.toml and
 # template/.claude/settings.json): nothing here can remove or override a base rule.
 # Required: [project] name and [project.vcs] provider (+ url for github).
 # Everything else is optional. Unknown keys are rejected. Variables, replaced as
 # plain text (never evaluated): "$PROJECT" (project name); with provider "github",.
 
-# Sandbox name, folder names, generated <name>-sbx/ directory.
+# Sandbox name and folder names (.sbx/<name>/).
 # Lowercase letters, digits, '.', '_' or '-'.
 [project]
 name = "sandman-mvp"

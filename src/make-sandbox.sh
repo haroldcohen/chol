@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Render the sandbox templates for a project.
-# Usage: ./make-sandbox.sh --config my-project.toml
+# Usage: ./make-sandbox.sh --config my-project.toml --output /path/to/my-project-sbx
 # The config names the project and its repository (see config.example.toml), and adds
 # network rules and Claude permissions on top of the base (lib/policy.base.toml).
-# Output: <project>-sbx/ next to this script, ready to copy into the project.
+# Output: the --output folder (created; must not exist yet), ready to copy into the project.
 # Needs: python3 >= 3.11, and docker with buildx to pin tool images by digest (lib/tools.toml).
 set -euo pipefail
 
@@ -13,16 +13,19 @@ TEMPLATE="${HERE}/template"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 # --- Arguments --------------------------------------------------------------
-usage() { die "usage: $0 --config my-project.toml (the project name now comes from the config)"; }
+usage() { die "usage: $0 --config my-project.toml --output /path/to/new-folder"; }
 CONFIG=""
+OUTPUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config)   [[ $# -ge 2 ]] || usage; CONFIG="$2"; shift 2 ;;
     --config=*) CONFIG="${1#--config=}"; shift ;;
+    --output)   [[ $# -ge 2 ]] || usage; OUTPUT="$2"; shift 2 ;;
+    --output=*) OUTPUT="${1#--output=}"; shift ;;
     *)          usage ;;
   esac
 done
-[[ -n "$CONFIG" ]] || usage
+[[ -n "$CONFIG" && -n "$OUTPUT" ]] || usage
 [[ -f "$CONFIG" ]] || die "config file not found: $CONFIG"
 CONFIG="$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")"
 
@@ -35,9 +38,19 @@ PROJECT="$(python3 -I "${HERE}/lib/render_config.py" name "$CONFIG")" || die "ca
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9._-]*$ ]] \
   || die "invalid project name '$PROJECT': use lowercase letters, digits, '.', '_' or '-'."
 
-OUT="${HERE}/${PROJECT}-sbx"
+# --output names the kit folder itself: created here, so it must not exist yet,
+# and its parent must. Made absolute so later steps don't depend on the cwd.
+OUT_PARENT="$(dirname "$OUTPUT")"
+OUT_NAME="$(basename "$OUTPUT")"
+[[ "$OUT_NAME" != "." && "$OUT_NAME" != ".." && "$OUT_NAME" != "/" ]] \
+  || die "invalid --output '$OUTPUT': name the new folder to create."
+[[ -d "$OUT_PARENT" ]] || die "parent folder of --output not found: $OUT_PARENT"
+OUT="$(cd "$OUT_PARENT" && pwd)/${OUT_NAME}"
 [[ -d "$TEMPLATE" ]] || die "template directory not found: $TEMPLATE"
-[[ ! -e "$OUT" ]]    || die "$OUT already exists: remove it first."
+[[ ! -e "$OUT" && ! -L "$OUT" ]] || die "$OUT already exists: remove it first, or choose another --output."
+case "${OUT}/" in
+  "${TEMPLATE}/"*) die "--output must not be inside the template folder: $TEMPLATE" ;;
+esac
 
 # --- Copy, then rename paths (deepest first so parents rename last) ---------
 cp -R "$TEMPLATE" "$OUT"
