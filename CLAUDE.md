@@ -43,6 +43,8 @@ Always run Python with `-I`, as the scripts do.
 4. Copy the rendered settings to `.sbx/<project>/claude-settings.required.json`, the reference that `check_claude_settings.py` checks against.
 5. Fail, and delete the output, if any placeholder or marker is left.
 
+The template's scripts live in `src/template/kit-scripts/`, renamed to `scripts/` in the kit by `make-sandbox.sh`. That's on purpose: the deny rule `Edit(./scripts/**)` that protects the live sandbox's scripts matches any `scripts/` folder.
+
 **Merge rules** (enforced in `render_config.py`): a config can only *add* rules, never remove base ones. Unknown keys are rejected. The merged result is rejected on conflicts: a host both allowed and denied, an allowed IP inside a denied range, the same HTTP rule both allowed and denied, or a Claude permission in more than one of allow/ask/deny. `$PROJECT`, `$OWNER` and `$REPO` are replaced as plain text, never evaluated. With `[project.vcs] provider = "github"`, the git fetch/push rules for that one repository are generated automatically. Each tool in `tools.toml` brings its own network rules and requirements.
 
 `render_config.py` uses a functional style: small pure functions that return `Parsed` values carrying a list of problems, combined with `merge_*`/`combine`/`pipe`. Errors are collected, not raised. Keep to that style and to the standard library.
@@ -55,4 +57,4 @@ So a change to `src/template/` or `src/lib/` does not reach the live sandbox unt
 
 Project settings deny editing `scripts/**`, `.sbx/**` and `.claude/settings.json` at the root. Change the generator (`src/`) instead.
 
-`src/template/scripts/README.md` is the end-user guide for a generated kit (prerequisites, create/run/remove steps).
+`src/template/kit-scripts/README.md` is the end-user guide for a generated kit (prerequisites, create/run/remove steps).

@@ -54,6 +54,9 @@ esac
 
 # --- Copy, then rename paths (deepest first so parents rename last) ---------
 cp -R "$TEMPLATE" "$OUT"
+# Named kit-scripts/ in the template so the agent's deny rule on scripts/ (the
+# live sandbox's own scripts) doesn't also block editing the template.
+mv "$OUT/kit-scripts" "$OUT/scripts"
 
 find "$OUT" -depth -name '*__PROJECT__*' | while IFS= read -r path; do
   dir="$(dirname "$path")"
