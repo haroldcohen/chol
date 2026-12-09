@@ -41,6 +41,13 @@ chol_parse_config_args() {
 # Set CHOL_CONFIG (absolute, physical), CHOL_CONFIG_IN_PROJECT (its path relative
 # to the project root, empty if outside), CHOL_PROJECT and CHOL_SANDBOX.
 # Config: --config FILE, or chol.toml at the project root.
+# The config a sandbox is built or changed from must be in the project: shared with
+# the team, and protected by its Edit(./<path>) deny rule.
+chol_require_config_in_project() {
+  [[ -n "$CHOL_CONFIG_IN_PROJECT" ]] && return 0
+  chol_die "the config must be in the project: ${CHOL_CONFIG} is outside $(chol_project_root). Copy it to $(chol_project_root)/${CHOL_CONFIG_NAME} and run without --config."
+}
+
 chol_load_config() {
   chol_require_python
   local root config dir

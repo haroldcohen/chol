@@ -24,6 +24,7 @@ done
 [[ "$AGENT" == "claude" || "$AGENT" == "codex" ]] || chol_die "unknown agent '${AGENT}': use claude or codex."
 chol_parse_config_args ${config_args[@]+"${config_args[@]}"}
 chol_load_config
+chol_require_config_in_project
 chol_require_sbx
 
 SANDBOX="$CHOL_SANDBOX"

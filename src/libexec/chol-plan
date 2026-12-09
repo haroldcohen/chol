@@ -11,6 +11,7 @@ source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
 chol_load_config
+chol_require_config_in_project
 rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 
