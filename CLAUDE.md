@@ -49,7 +49,9 @@ Always run Python with `-I`, as the scripts do.
 ```bash
 src/bin/chol check network config|register|policy FILE...   # check_network_rules.py
 src/bin/chol check settings [--config FILE]                  # .claude/settings.json vs the config's merged settings
+src/bin/chol settings [--config FILE]                        # prints the required .claude/settings.json
 src/bin/chol setup                   # sbx host settings, once per machine (restarts the sbx daemon), host only
+src/bin/chol create [--config FILE] [--agent claude|codex]   # kit, sandbox, token, git, memory, rules, tools, verify; host only
 src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), host only
 src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, host only
 src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift, attaches (sbx run), host only
@@ -58,7 +60,7 @@ src/bin/chol rm    [--config FILE]   # backs up ~/.claude (same folder as sbx-rm
 src/bin/chol version                                         # src/VERSION
 ```
 
-Shared bash functions live in `src/lib/chol.sh` (sourced by the commands). The config is `--config FILE`, or `chol.toml` at the project root (the git repository of the current folder). Commands read it at run time through `render_config.py query` (NUL-terminated entries, never evaluated); `chol plan`/`apply` write `query network-rules` to a temporary rules file, check it with `check_network_rules.py rules`, then pass it to `sbx_state.py --rules`, which refuses an empty one.
+Shared bash functions live in `src/lib/chol.sh` (sourced by the commands). The config is `--config FILE`, or `chol.toml` at the project root (the git repository of the current folder). Commands read it at run time through `render_config.py query` (NUL-terminated entries, never evaluated); `chol plan`/`apply` write `query network-rules` to a temporary rules file, check it with `check_network_rules.py rules`, then pass it to `sbx_state.py --rules`, which refuses an empty one. The project root is the closest folder holding `.git`, found without running git (the project's `.git/config` is writable from the sandbox). `chol create` generates the kit (`render_config.py kit`: YAML with image digests, context) on the host in `~/.local/share/chol/kits/<project>/`, outside the project, so the agent can't change it.
 
 ## Architecture
 

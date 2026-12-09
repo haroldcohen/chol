@@ -13,14 +13,17 @@ chol_require_python() {
     || chol_die "python3 >= 3.11 is required (TOML support)."
 }
 
-# The project root: the git repository of the current folder, or the folder itself.
+# The project root: the closest folder holding .git, from the current folder up,
+# or the current folder itself. No git command: the project's .git/config is
+# writable from the sandbox (core.worktree could move the root elsewhere).
 chol_project_root() {
-  local root
-  if root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    (cd "$root" && pwd -P)
-  else
-    pwd -P
-  fi
+  local dir
+  dir="$(pwd -P)"
+  while [[ "$dir" != "/" ]]; do
+    [[ -e "${dir}/.git" ]] && { echo "$dir"; return 0; }
+    dir="$(dirname "$dir")"
+  done
+  pwd -P
 }
 
 # Parse `--config FILE` (the only option for now) into CHOL_CONFIG_ARG.

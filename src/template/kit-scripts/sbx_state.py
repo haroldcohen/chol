@@ -4,6 +4,7 @@
     python3 -I sbx_state.py plan  SANDBOX scripts/sbx-policy.sh
     python3 -I sbx_state.py apply SANDBOX scripts/sbx-policy.sh
     python3 -I sbx_state.py plan|apply SANDBOX --rules RULES_FILE
+    python3 -I sbx_state.py apply SANDBOX --rules RULES_FILE --yes
 
 Desired state: the rule arrays of the rendered sbx-policy.sh (ALLOW_HOSTS,
 DENY_HOSTS, HTTP_RULES), or a rules file (`render_config.py query network-rules`,
@@ -14,7 +15,7 @@ every time (no state file). Only the editable local rules scoped to this sandbox
 are managed; global, org, kit and default rules are listed, never changed.
 
 plan prints what apply would add (+) and remove (-). apply shows the plan, asks
-for confirmation, adds deny rules first, removes, adds allow rules last, then
+for confirmation (--yes skips it: chol create, on the sandbox it has just made), adds deny rules first, removes, adds allow rules last, then
 plans again: the sandbox must end in sync.
 
 Exit code: 0 in sync (or applied), 1 error, 2 plan found differences, 3 apply
@@ -341,13 +342,13 @@ def plan_command(sandbox: str, source: Desired) -> int:
     return 0 if plan.in_sync else 2
 
 
-def apply_command(sandbox: str, source: Desired) -> int:
-    """`apply`: print the plan, confirm, run it, check the result."""
+def apply_command(sandbox: str, source: Desired, assume_yes: bool = False) -> int:
+    """`apply`: print the plan, confirm (unless assume_yes), run it, check the result."""
     plan = current_plan(sandbox, source)
     print("\n".join(plan_lines(plan, sandbox)))
     if plan.in_sync:
         return 0
-    if not confirmed():
+    if not assume_yes and not confirmed():
         print("Cancelled: nothing applied.")
         return 3
     for command in apply_commands(plan, sandbox):
@@ -361,7 +362,7 @@ def apply_command(sandbox: str, source: Desired) -> int:
     return 0
 
 
-USAGE = "usage: sbx_state.py plan|apply SANDBOX (SBX_POLICY_SH | --rules RULES_FILE)"
+USAGE = "usage: sbx_state.py plan|apply SANDBOX (SBX_POLICY_SH | --rules RULES_FILE) | apply SANDBOX --rules RULES_FILE --yes"
 
 
 def main(argv: Sequence[str]) -> int:
@@ -372,10 +373,14 @@ def main(argv: Sequence[str]) -> int:
         source = Desired(Path(arguments[1]))
     elif command in commands and len(arguments) == 3 and arguments[1] == "--rules":
         source = Desired(Path(arguments[2]), rules_file=True)
+    elif command == "apply" and len(arguments) == 4 and arguments[1] == "--rules" and arguments[3] == "--yes":
+        source = Desired(Path(arguments[2]), rules_file=True)
     else:
         print(USAGE, file=sys.stderr)
         return 1
     try:
+        if command == "apply" and len(arguments) == 4:
+            return apply_command(arguments[0], source, assume_yes=True)
         return commands[command](arguments[0], source)
     except StateError as error:
         print(f"ERROR: {error}", file=sys.stderr)

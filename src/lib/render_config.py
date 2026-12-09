@@ -19,6 +19,7 @@ Usage (called by make-sandbox.sh):
     python3 -I lib/render_config.py name CONFIG_TOML
     python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]
     python3 -I lib/render_config.py query KEY CONFIG_TOML [CONFIG_PATH_IN_PROJECT]
+    python3 -I lib/render_config.py kit CONFIG_TOML KIT_DIR [CONFIG_PATH_IN_PROJECT]
 
 `name` prints the validated project name. `render` rewrites, under OUTPUT_DIR,
 scripts/sbx-policy.sh, .claude/settings.json, the kit's build block, the tool
@@ -49,6 +50,10 @@ prints one value list of the merged config, each entry followed by a NUL byte
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
     claude-settings      the merged .claude/settings.json (JSON, not NUL-separated)
+
+`kit` (called by chol create) writes the sbx kit into the existing, empty
+KIT_DIR: <project>.yaml with the tool images pinned by digest, and
+<project>-context.md.
 
 Requires Python 3.11+ (tomllib). Standard library only.
 """
@@ -2004,6 +2009,36 @@ def run_query(key: str, config: Path, config_project_path: str | None = None) ->
     return 0
 
 
+# --- Kit: the sbx kit folder, for chol create -------------------------------------
+
+KIT_TEMPLATE = LIB.parent / "template" / ".sbx" / "__PROJECT__"
+
+
+def write_kit(config: Path, output: Path, config_project_path: str | None = None) -> Problems:
+    """Write <project>.yaml (tool images pinned by digest) and <project>-context.md into output.
+
+    output must be an existing, empty folder: chol create makes it on the host, outside the project.
+    """
+    settings = read_json_table(DEFAULT_CLAUDE_SETTINGS)
+    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, settings, config_project_path)
+    if loaded is None:
+        return problems
+    template_kit = read_text(KIT_TEMPLATE / "__PROJECT__.yaml").replace("__PROJECT__", loaded.name)
+    template_context = read_text(KIT_TEMPLATE / "__PROJECT__-context.md").replace("__PROJECT__", loaded.name)
+    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "__PROJECT__.yaml"))
+    if marker:
+        return marker
+    if not output.is_dir() or output.is_symlink() or any(output.iterdir()):
+        raise ConfigError(f"kit folder must be an existing, empty folder (not a symlink): {output}")
+    tools = resolved_tools(loaded.catalog, loaded.config.tools)
+    images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
+    (output / f"{loaded.name}.yaml").write_text(
+        replace_marker(template_kit, KIT_BUILD_MARKER, kit_build_block(images)), encoding="utf-8"
+    )
+    (output / f"{loaded.name}-context.md").write_text(template_context, encoding="utf-8")
+    return ()
+
+
 def report(problems: Problems) -> int:
     """Print problems (if any) and return the exit code."""
     if not problems:
@@ -2026,6 +2061,7 @@ USAGE = (
     "usage: render_config.py name CONFIG_TOML"
     " | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]"
     f" | query {{{'|'.join(QUERY_KEYS)}}} CONFIG_TOML [CONFIG_PATH_IN_PROJECT]"
+    " | kit CONFIG_TOML KIT_DIR [CONFIG_PATH_IN_PROJECT]"
 )
 
 
@@ -2040,6 +2076,8 @@ def main(argv: Sequence[str]) -> int:
             return report(render_output(base, tools, config, output, *arguments[4:]))
         if command == "query" and len(arguments) in (2, 3):
             return run_query(arguments[0], Path(arguments[1]), *arguments[2:])
+        if command == "kit" and len(arguments) in (2, 3):
+            return report(write_kit(Path(arguments[0]), Path(arguments[1]), *arguments[2:]))
     except ConfigError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

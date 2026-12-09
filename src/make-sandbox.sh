@@ -80,12 +80,16 @@ find "$OUT" -type f | while IFS= read -r file; do
 done
 
 # --- Config path inside the project: the agent is denied editing it ------------
-# Project root = the git repository holding the config (physical paths, so
-# symlinks don't hide it). Outside a git repository: no rule, with a warning.
+# Project root = the closest folder holding .git, from the config's folder up
+# (physical paths, so symlinks don't hide it). No git command: the project's
+# .git/config is writable from the sandbox (core.worktree could move the root).
+# Outside a git repository: no rule, with a warning.
 CONFIG_IN_PROJECT=()
-if ROOT="$(git -C "$(dirname "$CONFIG")" rev-parse --show-toplevel 2>/dev/null)"; then
-  ROOT="$(cd "$ROOT" && pwd -P)"
-  CONFIG_REAL="$(cd "$(dirname "$CONFIG")" && pwd -P)/$(basename "$CONFIG")"
+CONFIG_DIR_REAL="$(cd "$(dirname "$CONFIG")" && pwd -P)"
+ROOT="$CONFIG_DIR_REAL"
+while [[ "$ROOT" != "/" && ! -e "${ROOT}/.git" ]]; do ROOT="$(dirname "$ROOT")"; done
+if [[ -e "${ROOT}/.git" ]]; then
+  CONFIG_REAL="${CONFIG_DIR_REAL}/$(basename "$CONFIG")"
   CONFIG_IN_PROJECT=("${CONFIG_REAL#"${ROOT}/"}")
   echo "== Agent denied editing the config: Edit(./${CONFIG_IN_PROJECT[0]})"
 else

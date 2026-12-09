@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# chol create [--config FILE] [--agent claude|codex]: create and configure the
+# project's sandbox. Run once, from the host, in the project (git repository).
+#
+# Host safety: no git command runs in the project (remote and identity untouched;
+# .git/config is read as a plain file). Git config is written inside the sandbox
+# through `sbx exec`. The kit is generated on the host, outside the project.
+# If anything fails, the sandbox is removed.
+set -euo pipefail
+
+CHOL_USAGE="chol create [--config FILE] [--agent claude|codex]"
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+
+AGENT="claude"
+config_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --agent)   [[ $# -ge 2 ]] || chol_die "--agent needs a value"; AGENT="$2"; shift 2 ;;
+    --agent=*) AGENT="${1#--agent=}"; shift ;;
+    *)         config_args+=("$1"); shift ;;
+  esac
+done
+[[ "$AGENT" == "claude" || "$AGENT" == "codex" ]] || chol_die "unknown agent '${AGENT}': use claude or codex."
+chol_parse_config_args ${config_args[@]+"${config_args[@]}"}
+chol_load_config
+chol_require_sbx
+
+SANDBOX="$CHOL_SANDBOX"
+PROJECT_DIR="$(chol_project_root)"
+chol_project_value vcs_provider VCS_PROVIDER
+chol_project_value repo_url REPO_URL
+chol_project_value repo_slug REPO_SLUG
+chol_project_value git_name GIT_NAME
+chol_project_value git_email GIT_EMAIL
+KIT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chol/kits/${CHOL_PROJECT}"
+BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
+
+# --- Preconditions --------------------------------------------------------
+if [[ "$VCS_PROVIDER" == "github" ]]; then
+  [[ -f "${PROJECT_DIR}/.git/config" ]] || chol_die "${PROJECT_DIR} is not a git repository."
+
+  # origin must be the configured repository. Read as a plain file: no git
+  # command runs inside the repo (a planted core.fsmonitor could not fire).
+  repo_slug() {
+    local url="${1,,}"
+    url="${url#git@github.com:}"; url="${url#ssh://git@github.com/}"; url="${url#https://github.com/}"
+    url="${url%/}"; echo "${url%.git}"
+  }
+  origin_url="$(git config --file "${PROJECT_DIR}/.git/config" --get remote.origin.url || true)"
+  [[ -n "$origin_url" ]] || chol_die "no 'origin' remote. Add it with: git remote add origin ${REPO_URL}"
+  [[ "$(repo_slug "$origin_url")" == "$(repo_slug "$REPO_URL")" ]] \
+    || chol_die "origin is '${origin_url}', but the config says ${REPO_URL}."
+fi
+
+if chol_sandbox_exists; then
+  chol_die "sandbox '${SANDBOX}' already exists. Attach with 'chol run', or 'chol rm' to recreate it."
+fi
+
+[[ -f "${PROJECT_DIR}/.claude/settings.json" ]] \
+  || chol_die "no .claude/settings.json in ${PROJECT_DIR}: create it with 'chol settings > .claude/settings.json'."
+chol_check_settings || chol_die "fix .claude/settings.json first ('chol settings' prints the required settings)."
+rules="$(chol_network_rules_file)"
+trap 'rm -f "$rules"' EXIT
+chol_smart_warnings
+
+# Optional sandbox environment variables (KEY=value per line, no secrets)
+ENV_FILE="${PROJECT_DIR}/.sbx/${CHOL_PROJECT}/env"
+ENV_ARGS=()
+[[ -f "$ENV_FILE" ]] && ENV_ARGS=(--env-file "$ENV_FILE")
+
+# --- Kit: generated on the host, outside the project (the agent can't change it)
+echo "== Kit (${KIT_DIR})"
+rm -rf "$KIT_DIR"
+mkdir -p "$KIT_DIR"
+chmod 700 "$KIT_DIR"
+python3 -I "${CHOL_LIB}/render_config.py" kit "$CHOL_CONFIG" "$KIT_DIR" \
+  ${CHOL_CONFIG_IN_PROJECT:+"$CHOL_CONFIG_IN_PROJECT"} || chol_die "cannot generate the kit."
+
+# --- Remove the sandbox (and its scoped secret) if anything below fails ------------
+CREATED=0
+DONE=0
+cleanup() {
+  rm -f "$rules"
+  if [[ "$CREATED" == 1 && "$DONE" == 0 ]]; then
+    # sbx rm also deletes the sandbox's scoped secrets (asks for confirmation)
+    echo "Setup failed: removing sandbox '${SANDBOX}'." >&2
+    sbx rm "$SANDBOX" || echo "Not removed: run 'sbx rm ${SANDBOX}' before retrying." >&2
+  fi
+}
+trap cleanup EXIT
+
+# --- 1. Create the sandbox (no attach) ------------------------------------
+echo "== Creating sandbox '${SANDBOX}' (${AGENT})"
+CREATED=1
+sbx create --name "$SANDBOX" "$AGENT" "$PROJECT_DIR" --kit "$KIT_DIR" ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}
+
+if [[ "$VCS_PROVIDER" == "github" ]]; then
+  # --- 2. GitHub token, scoped to this sandbox only ------------------------
+  echo "== GitHub token"
+  echo "Paste a fine-grained token scoped to ${REPO_SLUG} only (input is hidden):"
+  sbx secret set github --sandbox "$SANDBOX"
+
+  # --- 3. Git identity and HTTPS rewrite, inside the sandbox only -----------
+  echo "== Git config (inside the sandbox)"
+  sbx exec "$SANDBOX" -- git config --global user.name "$GIT_NAME"
+  sbx exec "$SANDBOX" -- git config --global user.email "$GIT_EMAIL"
+  # The host keeps its SSH remote; inside the sandbox, SSH GitHub URLs are
+  # rewritten to HTTPS so the proxy can inject the token.
+  sbx exec "$SANDBOX" -- git config --global url."https://github.com/".insteadOf "git@github.com:"
+else
+  echo "== No version control (provider \"none\"): no token, no git config"
+fi
+
+# --- 4. Restore Claude's memory from the latest backup (if any) ------------
+# Extracted inside the sandbox only; the host never unpacks it.
+latest="$(ls -1 "$BACKUP_DIR"/claude-*.tgz 2>/dev/null | sort | tail -n 1 || true)"
+if [[ -n "$latest" ]]; then
+  echo "== Restoring memory from ${latest}"
+  sbx cp "$latest" "${SANDBOX}:/tmp/claude-memory.tgz"
+  sbx exec "$SANDBOX" -- sh -c \
+    'tar -xzf /tmp/claude-memory.tgz -C "$HOME" --no-same-owner && rm -f /tmp/claude-memory.tgz'
+else
+  echo "== No memory backup to restore"
+fi
+
+# --- 5. Network rules (no confirmation: the sandbox was just created) --------
+echo "== Network rules"
+python3 -I "${CHOL_CHECKERS}/sbx_state.py" apply "$SANDBOX" --rules "$rules" --yes
+
+# --- 6. Tools installed inside the sandbox (lib/tools.toml), after the network rules
+# Entries "name|kind|spec|command"; image tools are copied by the kit's build block.
+tools_file="$(chol_query_file tools)" || exit 1
+mapfile -d '' -t tools < "$tools_file"
+rm -f "$tools_file"
+installed=()
+for entry in ${tools[@]+"${tools[@]}"}; do
+  IFS='|' read -r name kind spec command <<<"$entry"
+  case "$kind" in
+    uv) echo "== Installing ${name}"; sbx exec "$SANDBOX" -- uv tool install "$spec" ;;
+    go) echo "== Installing ${name}"
+        sbx exec "$SANDBOX" -- sh -c 'GOBIN="$HOME/.local/bin" exec go install "$1"' sh "$spec" ;;
+    image) continue ;;
+    *) chol_die "unknown tool kind '${kind}' for ${name}" ;;
+  esac
+  installed+=("$command")
+done
+for command in ${installed[@]+"${installed[@]}"}; do
+  sbx exec "$SANDBOX" -- sh -c 'command -v "$1" >/dev/null' sh "$command" \
+    || echo "WARNING: ${command} installed but not on PATH (add ~/.local/bin to PATH)" >&2
+done
+
+# --- 7. Verify --------------------------------------------------------------
+echo "== Verify"
+"${CHOL_ROOT}/bin/chol" verify --config "$CHOL_CONFIG" || chol_die "boundary checks failed."
+
+DONE=1
+echo
+echo "Sandbox '${SANDBOX}' is ready. Attach with: chol run"
