@@ -8,9 +8,12 @@ allow/ask/deny rule, and the same value for every other setting.
 Always run in isolated mode, so nothing is imported from the (sandbox-writable)
 project folder:
 
-    python3 -I scripts/check_claude_settings.py [PROJECT_ROOT [PROJECT]]
+    python3 -I scripts/check_claude_settings.py [PROJECT_ROOT]
+    python3 -I check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON
 
-PROJECT defaults to this kit's project (set when the kit is rendered).
+The reference is the kit's .sbx/<project>/claude-settings.required.json, or
+REQUIRED_JSON (the chol commands pass the config's merged settings,
+`render_config.py query claude-settings`).
 
 Requires Python 3.10+. Standard library only.
 """
@@ -23,12 +26,10 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial, reduce
 from itertools import chain
-import re
 from pathlib import Path
 from typing import Any, TypeAlias
 
 PROJECT = "__PROJECT__"
-PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | None"
 
@@ -78,6 +79,7 @@ class SettingsPaths:
     required: Path
     settings: Path
     local: Path
+    required_is_temporary: bool = False  # a file the caller deletes: not worth pointing to
 
 
 @dataclass(frozen=True)
@@ -104,10 +106,11 @@ class SettingsError(Exception):
 # --- Input (the only impure part, besides main) -------------------------------
 
 
-def settings_paths(project_root: Path, project: str = PROJECT) -> SettingsPaths:
-    """Locate the reference and the project's settings files under project_root."""
+def settings_paths(project_root: Path, required: Path | None = None) -> SettingsPaths:
+    """Locate the reference (the kit's, unless given) and the project's settings files under project_root."""
     return SettingsPaths(
-        required=project_root / ".sbx" / project / "claude-settings.required.json",
+        required=required or project_root / ".sbx" / PROJECT / "claude-settings.required.json",
+        required_is_temporary=required is not None,
         settings=project_root / ".claude" / "settings.json",
         local=project_root / ".claude" / "settings.local.json",
     )
@@ -249,7 +252,9 @@ def render_report(paths: SettingsPaths, violations: Violations) -> Report:
     lines = (
         f"ERROR: {paths.settings} does not contain the required sandbox settings:",
         *(f"  - {violation}" for violation in violations),
-        f"Merge the missing entries from {paths.required}.",
+        "Add the missing entries listed above."
+        if paths.required_is_temporary
+        else f"Merge the missing entries from {paths.required}.",
     )
     return Report(passed=False, text="\n".join(lines))
 
@@ -274,16 +279,14 @@ def default_project_root() -> Path:
 
 def main(argv: Sequence[str]) -> int:
     """Run the check and return the process exit code."""
-    if len(argv) > 3:
-        print("usage: check_claude_settings.py [PROJECT_ROOT [PROJECT]]", file=sys.stderr)
+    arguments = tuple(argv[1:])
+    if len(arguments) not in (0, 1, 3) or (len(arguments) == 3 and arguments[1] != "--required"):
+        print("usage: check_claude_settings.py [PROJECT_ROOT] | PROJECT_ROOT --required REQUIRED_JSON", file=sys.stderr)
         return 2
-    project_root = Path(argv[1]) if len(argv) > 1 else default_project_root()
-    project = argv[2] if len(argv) > 2 else PROJECT
-    if not PROJECT_NAME.fullmatch(project):
-        print(f"ERROR: invalid project name {project!r}", file=sys.stderr)
-        return 2
+    project_root = Path(arguments[0]) if arguments else default_project_root()
+    required = Path(arguments[2]) if len(arguments) == 3 else None
     try:
-        report = check_settings(settings_paths(project_root, project))
+        report = check_settings(settings_paths(project_root, required))
     except SettingsError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

@@ -3,7 +3,7 @@
 #   chol check network config FILE.toml [FILE.toml ...]   sandbox config files
 #   chol check network register FILE.toml [FILE.toml ...] register files
 #   chol check network policy SBX_POLICY_SH               a rendered policy script
-#   chol check settings [PROJECT_DIR]                     a project's Claude settings
+#   chol check settings [--config FILE]                   the project's Claude settings
 # Exit code: 0 no problem, 1 problems found, 2 usage error.
 set -euo pipefail
 
@@ -29,16 +29,14 @@ case "$kind" in
     exec python3 -I "${CHECKERS}/check_network_rules.py" "$@"
     ;;
   settings)
-    [[ $# -le 1 ]] || usage
-    project_dir="$(cd "${1:-.}" && pwd -P)"
-    # The project name is that of the one reference .sbx/<project>/claude-settings.required.json
-    shopt -s nullglob
-    references=("${project_dir}"/.sbx/*/claude-settings.required.json)
-    shopt -u nullglob
-    [[ ${#references[@]} -eq 1 ]] \
-      || { echo "chol check settings: expected exactly one .sbx/<project>/claude-settings.required.json in ${project_dir}, found ${#references[@]}." >&2; exit 1; }
-    project="$(basename "$(dirname "${references[0]}")")"
-    exec python3 -I "${CHECKERS}/check_claude_settings.py" "$project_dir" "$project"
+    # .claude/settings.json of the project (git repository of the current folder)
+    # against the config's merged settings
+    # shellcheck source=../lib/chol.sh
+    source "${CHOL_ROOT}/lib/chol.sh"
+    CHOL_USAGE="chol check settings [--config FILE]"
+    chol_parse_config_args "$@"
+    chol_load_config
+    chol_check_settings
     ;;
   -h | --help | help) usage ;;
   *) usage ;;

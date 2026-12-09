@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# chol setup: apply the sbx host settings. Once per machine; safe to run again.
+# Restarts the sbx daemon, so running sandboxes are interrupted. Needs no config.
+set -euo pipefail
+
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+[[ $# -eq 0 ]] || chol_die "usage: chol setup"
+chol_require_sbx
+
+# Fixed order (an associative array would not keep one)
+SETTINGS=(
+  'platform.images.useDHI|true'
+  'kit.allowedSources|["docker.io/docker/","docker.io/sbx/"]'
+  'ssh.agentForwardingEnabled|false'
+)
+
+for setting in "${SETTINGS[@]}"; do
+  key="${setting%%|*}"
+  value="${setting#*|}"
+  sbx settings set "$key" "$value"
+  echo "set ${key} = ${value}"
+done
+
+# SSH forwarding changes only reach existing sandboxes after a daemon restart
+sbx daemon restart
+
+sbx settings list --no-trunc

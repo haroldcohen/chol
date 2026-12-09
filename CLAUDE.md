@@ -48,9 +48,13 @@ Always run Python with `-I`, as the scripts do.
 
 ```bash
 src/bin/chol check network config|register|policy FILE...   # check_network_rules.py
-src/bin/chol check settings [PROJECT_DIR]                    # check_claude_settings.py, project from .sbx/<project>/
+src/bin/chol check settings [--config FILE]                  # .claude/settings.json vs the config's merged settings
+src/bin/chol setup                   # sbx host settings, once per machine (restarts the sbx daemon), host only
 src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), host only
 src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, host only
+src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift, attaches (sbx run), host only
+src/bin/chol verify [--config FILE]  # boundary checks from the host (kit's verify-boundary.sh), host only
+src/bin/chol rm    [--config FILE]   # backs up ~/.claude (same folder as sbx-rm.sh), removes the sandbox, host only
 src/bin/chol version                                         # src/VERSION
 ```
 

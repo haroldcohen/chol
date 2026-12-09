@@ -68,15 +68,22 @@ chol_query() {
     ${CHOL_CONFIG_IN_PROJECT:+"$CHOL_CONFIG_IN_PROJECT"}
 }
 
+# Write one query to a new temporary file and print its path. The caller removes it.
+chol_query_file() {
+  local file
+  file="$(mktemp "${TMPDIR:-/tmp}/chol-$1.XXXXXX")"
+  if ! chol_query "$1" > "$file"; then
+    rm -f "$file"
+    chol_die "invalid config: ${CHOL_CONFIG}"
+  fi
+  echo "$file"
+}
+
 # Write the config's network rules to a new temporary file, checked, and print its path.
 # The caller removes it.
 chol_network_rules_file() {
   local file
-  file="$(mktemp "${TMPDIR:-/tmp}/chol-rules.XXXXXX")"
-  if ! chol_query network-rules > "$file"; then
-    rm -f "$file"
-    chol_die "invalid config: ${CHOL_CONFIG}"
-  fi
+  file="$(chol_query_file network-rules)" || exit 1
   if ! python3 -I "${CHOL_CHECKERS}/check_network_rules.py" rules "$file" >&2; then
     rm -f "$file"
     chol_die "unsafe network rules in ${CHOL_CONFIG}: nothing done."
@@ -99,4 +106,32 @@ chol_smart_warnings() {
     echo "Deny them in [smart.networks] of ${CHOL_CONFIG} (key = \"deny\")."
     printf '%s' "$reset"
   } >&2
+}
+
+# Check the project's .claude/settings.json against the config's merged settings.
+chol_check_settings() {
+  local required status=0
+  required="$(chol_query_file claude-settings)" || exit 1
+  python3 -I "${CHOL_CHECKERS}/check_claude_settings.py" "$(chol_project_root)" --required "$required" || status=$?
+  rm -f "$required"
+  return "$status"
+}
+
+# Read one "key=value" entry of the project query into a variable: chol_project_value KEY VAR
+chol_project_value() {
+  local entries entry
+  mapfile -d '' -t entries < <(chol_query project) || true
+  printf -v "$2" '%s' ""
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    [[ "$entry" == "$1="* ]] && printf -v "$2" '%s' "${entry#"$1"=}"
+  done
+  return 0
+}
+
+chol_require_sbx() {
+  command -v sbx >/dev/null || chol_die "sbx not found: run chol on the host."
+}
+
+chol_sandbox_exists() {
+  sbx ls | grep -q "^${CHOL_SANDBOX} "
 }
