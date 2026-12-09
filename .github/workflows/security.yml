@@ -1,0 +1,71 @@
+name: security
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - src/lib/smart_registers/safe_websearch/topics/**
+      - src/template/kit-scripts/check_network_rules.py
+      - .github/workflows/security.yml
+  pull_request:
+    paths:
+      - src/lib/smart_registers/safe_websearch/topics/**
+      - src/template/kit-scripts/check_network_rules.py
+      - .github/workflows/security.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check-safe-websearch-register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check changed topic files
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          topics=src/lib/smart_registers/safe_websearch/topics
+          checker=src/template/kit-scripts/check_network_rules.py
+
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE...$PR_HEAD"
+          else
+            range="$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+
+          # Check the whole register when the base is unknown (new branch,
+          # force push) or when the checker itself changed.
+          base="${range%%.*}"
+          all=false
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "Base commit unknown: checking the whole register."
+            all=true
+          elif ! git diff --quiet "$range" -- "$checker"; then
+            echo "The checker changed: checking the whole register."
+            all=true
+          fi
+
+          if [ "$all" = true ]; then
+            mapfile -d '' files < <(find "$topics" -name '*.toml' -type f -print0 | sort -z)
+          else
+            mapfile -d '' files < <(git diff -z --name-only --diff-filter=ACMR "$range" -- "$topics/*.toml")
+          fi
+
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No topic file to check."
+            exit 0
+          fi
+
+          printf 'Checking: %s\n' "${files[@]}"
+          python3 -I "$checker" register "${files[@]}"
