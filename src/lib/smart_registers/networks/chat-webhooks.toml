@@ -1,0 +1,14 @@
+# Register of smart.networks: key "chat-webhooks".
+# A config denies it with [smart.networks] chat-webhooks = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.chat-webhooks]
+description = "Chat services reachable with a bare webhook or bot token"
+hosts = [
+  "discordapp.com",
+  "api.telegram.org",
+]
+ips = []

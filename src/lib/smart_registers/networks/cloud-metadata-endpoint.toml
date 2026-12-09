@@ -1,0 +1,16 @@
+# Register of smart.networks: key "cloud-metadata-endpoint".
+# A config denies it with [smart.networks] cloud-metadata-endpoint = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.cloud-metadata-endpoint]
+description = "Cloud instance metadata services (credentials of the machine the sandbox runs on)"
+hosts = [
+  "metadata.google.internal",
+]
+ips = [
+  "169.254.169.254",
+  "fd00:ec2::254",
+]

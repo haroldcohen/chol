@@ -32,6 +32,9 @@ each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
 denied by a host or HTTP deny rule, is rejected. Bundles named there come from
 lib/smart_registers/safe_websearch/bundles/ (one file per bundle) and stand for
 the topics they include.
+[smart.networks] denies groups of hosts and IP ranges by key (tunnels = "deny"),
+from lib/smart_registers/networks/ (one file per key); an unknown key fails, and
+every key left out is reported as a warning.
 Requires Python 3.11+ (tomllib). Standard library only.
 """
 
@@ -106,9 +109,14 @@ REGISTER_TOPIC_KEYS = ("description", "urls")
 REGISTER_SITE_KEYS = ("url", "aliases")
 SMART_METHODS = ("GET", "HEAD")
 BUNDLE_KEYS = ("description", "includes")
-SAFE_WEBSEARCH = Path(__file__).resolve().parent / "smart_registers" / "safe_websearch"
+SMART_REGISTERS = Path(__file__).resolve().parent / "smart_registers"
+SAFE_WEBSEARCH = SMART_REGISTERS / "safe_websearch"
 SAFE_WEBSEARCH_TOPICS = SAFE_WEBSEARCH / "topics"
 SAFE_WEBSEARCH_BUNDLES = SAFE_WEBSEARCH / "bundles"
+# smart.networks: groups of hosts and IP ranges to deny, by key
+NETWORKS_REGISTER = SMART_REGISTERS / "networks"
+NETWORK_GROUP_KEYS = ("description", "hosts", "ips")
+NETWORK_DECISIONS = ("deny",)
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
 
@@ -245,6 +253,7 @@ class SandboxConfig:
     tools: tuple[str, ...] = ()
     websearch_topics: tuple[str, ...] = ()
     websearch_bundles: tuple[str, ...] = ()
+    denied_networks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -274,6 +283,24 @@ class Websearch:
 
     sites: Register = ()
     bundles: tuple[Bundle, ...] = ()
+
+
+@dataclass(frozen=True)
+class NetworkGroup:
+    """A smart.networks key: the hosts and IP ranges it denies."""
+
+    name: str
+    description: str
+    hosts: tuple[str, ...]
+    networks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SmartRegisters:
+    """Every register the [smart] options read."""
+
+    websearch: Websearch = Websearch()
+    networks: tuple[NetworkGroup, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -326,6 +353,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         tools=unique(chain(first.config.tools, second.config.tools)),
         websearch_topics=unique(chain(first.config.websearch_topics, second.config.websearch_topics)),
         websearch_bundles=unique(chain(first.config.websearch_bundles, second.config.websearch_bundles)),
+        denied_networks=unique(chain(first.config.denied_networks, second.config.denied_networks)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -718,20 +746,45 @@ def checked_names(
     return valid, list_problems + flatten(value_problems_)
 
 
+def network_key_problems(key: str, value: Any, context: Context) -> Problems:
+    """One [smart.networks] entry: a valid key name, and "deny"."""
+    return (
+        context.problem(f"invalid key {key!r}: lowercase letters, digits and '-'") if not TOPIC_NAME.fullmatch(key) else ()
+    ) + (
+        context.problem(f'must be "deny" (got {value!r}): leave the key out to keep the hosts reachable')
+        if value not in NETWORK_DECISIONS
+        else ()
+    )
+
+
+def parse_smart_networks(networks: Table, context: Context) -> Parsed:
+    """[smart.networks]: key = "deny" (keys checked against the register later)."""
+    problems = tuple(network_key_problems(key, value, context.at(key)) for key, value in networks.items())
+    denied = tuple(key for (key, _), key_problems in zip(networks.items(), problems) if not key_problems)
+    return Parsed(SandboxConfig(denied_networks=denied), flatten(problems))
+
+
 def parse_smart(smart: Table, context: Context) -> Parsed:
-    """[smart]: safe-websearch.topics and .bundles (checked against the register later)."""
+    """[smart]: safe-websearch.topics and .bundles, networks (checked against the registers later)."""
+    networks, networks_problems = child_table(smart, "networks", context)
+    networks_parsed = parse_smart_networks(networks, context.at("networks"))
     websearch, websearch_problems = child_table(smart, "safe-websearch", context)
     websearch_ctx = context.at("safe-websearch")
     topics, topic_list_problems = checked_names(websearch, "topics", topic_problems, websearch_ctx)
     bundles, bundle_list_problems = checked_names(websearch, "bundles", bundle_name_problems, websearch_ctx)
     problems = (
-        unknown_keys(smart, ("safe-websearch",), context)
+        unknown_keys(smart, ("safe-websearch", "networks"), context)
+        + networks_problems
+        + networks_parsed.problems
         + websearch_problems
         + unknown_keys(websearch, ("topics", "bundles"), websearch_ctx)
         + topic_list_problems
         + bundle_list_problems
     )
-    return Parsed(SandboxConfig(websearch_topics=topics, websearch_bundles=bundles), problems)
+    config = SandboxConfig(
+        websearch_topics=topics, websearch_bundles=bundles, denied_networks=networks_parsed.config.denied_networks
+    )
+    return Parsed(config, problems)
 
 
 def identity_without_vcs(vcs: Table, claude: Table, context: Context) -> Problems:
@@ -1277,6 +1330,62 @@ def without_covered_paths(rules: Iterable[HttpRule]) -> tuple[HttpRule, ...]:
     return tuple(rule for rule in collected if rule.path is None or (rule.host, rule.method) not in whole)
 
 
+def parse_network_group_file(source: str, name: str, document: Table) -> tuple[tuple[NetworkGroup, ...], Problems]:
+    """A networks register file: holds [networks.<its file name>], with hosts and IP ranges to deny."""
+    context = Context(source, "")
+    groups, groups_problems = child_table(document, "networks", context)
+    groups_ctx = context.at("networks")
+    table, table_problems = child_table(groups, name, groups_ctx)
+    table_ctx = groups_ctx.at(name)
+    hosts, host_list_problems = child_list(table, "hosts", table_ctx)
+    ips, ip_list_problems = child_list(table, "ips", table_ctx)
+    description = table.get("description")
+    problems = (
+        (context.problem(f"invalid key {name!r}: lowercase letters, digits and '-'") if not TOPIC_NAME.fullmatch(name) else ())
+        + unknown_keys(document, ("networks",), context)
+        + groups_problems
+        + flatten(
+            groups_ctx.at(key).problem(f"a networks file holds only its own key {name!r}: move {key!r} to {key}.toml")
+            for key in groups
+            if key != name
+        )
+        + (groups_ctx.problem(f"no [networks.{name}] in its file") if name not in groups and not groups_problems else ())
+        + table_problems
+        + unknown_keys(table, NETWORK_GROUP_KEYS, table_ctx)
+        + (table_ctx.at("description").problem("must be a string") if not isinstance(description, str) and name in groups else ())
+        + host_list_problems
+        + ip_list_problems
+        + flatten(host_problems(v, True, table_ctx.at("hosts").at(i)) for i, v in enumerate(hosts))
+        + flatten(network_problems(v, "deny", table_ctx.at("ips").at(i)) for i, v in enumerate(ips))
+        + (table_ctx.problem("a key needs at least one host or IP range") if name in groups and not hosts and not ips else ())
+    )
+    if problems:
+        return (), problems
+    group = NetworkGroup(name, description, tuple(v.lower() for v in hosts), tuple(str(parse_network(v)) for v in ips))
+    return (group,), ()
+
+
+def with_networks(groups: tuple[NetworkGroup, ...], parsed: Parsed) -> Parsed:
+    """Add the deny rules of every [smart.networks] key set to "deny"; unknown keys fail."""
+    known = {group.name: group for group in groups}
+    keys = parsed.config.denied_networks
+    unknown = flatten(
+        Context("merged config", f"smart.networks.{key}").problem(f"unknown key {key!r} (see lib/smart_registers/networks/)")
+        for key in keys
+        if key not in known
+    )
+    denied = tuple(known[key] for key in keys if key in known)
+    policy = NetworkPolicy(
+        deny_hosts=flatten(group.hosts for group in denied), deny_networks=flatten(group.networks for group in denied)
+    )
+    return Parsed(replace(parsed.config, network=merge_network(parsed.config.network, policy)), parsed.problems + unknown)
+
+
+def networks_not_denied(groups: tuple[NetworkGroup, ...], config: SandboxConfig) -> tuple[NetworkGroup, ...]:
+    """The register keys a config leaves reachable."""
+    return tuple(group for group in groups if group.name not in config.denied_networks)
+
+
 def with_smart(websearch: Websearch, parsed: Parsed) -> Parsed:
     """Add the GET/HEAD rules of the selected topics and bundles; unknown ones and conflicts fail."""
     register = websearch.sites
@@ -1590,6 +1699,28 @@ def read_bundles(folder: Path, sites: Register) -> tuple[tuple[Bundle, ...], Pro
     return flatten(bundles for bundles, _ in parts), flatten(problems for _, problems in parts)
 
 
+def read_network_groups(folder: Path) -> tuple[tuple[NetworkGroup, ...], Problems]:
+    """The groups of every networks register file in a folder (*.toml, the file name is the key)."""
+    files = sorted(folder.glob("*.toml"))
+    if not files:
+        raise ConfigError(f"no networks register file in {folder}")
+    parts = tuple(parse_network_group_file(str(path), path.stem, read_toml(path)) for path in files)
+    return flatten(groups for groups, _ in parts), flatten(problems for _, problems in parts)
+
+
+def warn_networks_not_denied(groups: tuple[NetworkGroup, ...]) -> None:
+    """Print, in red on a terminal, the smart.networks keys left reachable."""
+    if not groups:
+        return
+    red, reset = ("\033[1;31m", "\033[0m") if sys.stderr.isatty() else ("", "")
+    lines = (
+        "WARNING: smart.networks: these hosts and IP ranges are NOT denied:",
+        *(f"  - {group.name}: {group.description}" for group in groups),
+        f'Deny them in [smart.networks], e.g. {groups[0].name} = "deny".',
+    )
+    print(red + "\n".join(lines) + reset, file=sys.stderr)
+
+
 def read_json_table(path: Path) -> Table:
     """Parse a JSON object file, raising ConfigError if it is missing or invalid."""
     try:
@@ -1621,7 +1752,7 @@ def parse_named_document(named: tuple[str, Table]) -> Parsed:
 
 
 def load_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, websearch: Websearch
+    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, smart: SmartRegisters
 ) -> Parsed:
     """Base Claude permissions + base TOML + config + tool and smart rules, merged and checked."""
     base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
@@ -1632,7 +1763,8 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
         combine,
         partial(with_tools, catalog),
         with_vcs,
-        partial(with_smart, websearch),
+        partial(with_networks, smart.networks),
+        partial(with_smart, smart.websearch),
         checked,
     )
     return build((base, config))
@@ -1692,6 +1824,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
     register, register_problems = read_register(SAFE_WEBSEARCH_TOPICS)
     bundles, bundle_problems = read_bundles(SAFE_WEBSEARCH_BUNDLES, register)
+    groups, group_problems = read_network_groups(NETWORKS_REGISTER)
     files = outputs_for(output, project)
     settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
     kit, create = read_text(files.kit), read_text(files.create_script)
@@ -1699,11 +1832,13 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
-    parsed = load_config(base, config, variables, settings, catalog, Websearch(register, bundles))
+    smart = SmartRegisters(Websearch(register, bundles), groups)
+    parsed = load_config(base, config, variables, settings, catalog, smart)
     problems = (
         catalog_problems
         + register_problems
         + bundle_problems
+        + group_problems
         + variable_problems
         + parsed.problems
         + marker_problems(script)
@@ -1723,6 +1858,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     values = placeholder_values(parsed.config.project)
     for path in placeholder_files(output):
         path.write_text(render_placeholders(read_text(path), values, quoting_for(path)), encoding="utf-8")
+    warn_networks_not_denied(networks_not_denied(groups, parsed.config))
     return ()
 
 

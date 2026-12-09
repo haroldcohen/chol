@@ -1,0 +1,23 @@
+# Register of smart.networks: key "private-networks".
+# A config denies it with [smart.networks] private-networks = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.private-networks]
+description = "Private, CGNAT (Tailscale), loopback and link-local ranges, IPv6 equivalents, NAT64"
+hosts = []
+ips = [
+  "0.0.0.0/8",
+  "10.0.0.0/8",
+  "100.64.0.0/10",
+  "127.0.0.0/8",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "::1/128",
+  "fc00::/7",
+  "fe80::/10",
+  "64:ff9b::/96",
+]

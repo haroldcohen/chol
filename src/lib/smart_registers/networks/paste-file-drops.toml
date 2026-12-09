@@ -1,0 +1,18 @@
+# Register of smart.networks: key "paste-file-drops".
+# A config denies it with [smart.networks] paste-file-drops = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.paste-file-drops]
+description = "Paste sites and anonymous file drops"
+hosts = [
+  "pastebin.com",
+  "transfer.sh",
+  "file.io",
+  "0x0.st",
+  "paste.ee",
+  "hastebin.com",
+]
+ips = []

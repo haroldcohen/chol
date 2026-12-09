@@ -13,8 +13,9 @@ The same checks run on two inputs:
         [policy.network.*], [tools.*.network] and [project.vcs] url.
         Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py register FILE.toml [FILE.toml ...]
-        Register files of sites (make-sandbox.sh, before generating): every url
-        and alias of every topic. Requires Python 3.11+ (tomllib).
+        Register files (make-sandbox.sh, before generating): every url and alias
+        of every topic, every host and IP range of every network group.
+        Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py policy scripts/sbx-policy.sh
         A rendered policy script: the rule arrays it applies (sbx-policy.sh
         before adding rules, sbx-create.sh, agent.sh before starting).
@@ -380,9 +381,14 @@ def site_values(entry: Any, source: str, location: str) -> tuple[Value, ...]:
 
 
 def register_values(node: Mapping[str, Any], source: str, location: str = "") -> tuple[Value, ...]:
-    """Every url and alias of a topic and its subtopics."""
+    """Every url and alias of a topic, every host and IP range of a group, and of the tables below."""
     here = flatten(
         site_values(entry, source, f"{location}.urls[{index}]") for index, entry in listed(node.get("urls"))
+    ) + tuple(
+        classified(text, source, f"{location}.{key}[{index}]")
+        for key in ("hosts", "ips")
+        for index, text in listed(node.get(key))
+        if isinstance(text, str)
     )
     below = flatten(
         register_values(child, source, f"{location}.{key}" if location else key)

@@ -1,0 +1,19 @@
+# Register of smart.networks: key "oast".
+# A config denies it with [smart.networks] oast = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.oast]
+description = "Out-of-band application security testing (OAST) callback services"
+hosts = [
+  "*.oast.fun",
+  "*.oast.me",
+  "*.oast.live",
+  "*.oast.pro",
+  "*.oast.site",
+  "*.oast.online",
+  "*.interact.sh",
+]
+ips = []

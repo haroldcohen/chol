@@ -1,0 +1,22 @@
+# Register of smart.networks: key "dns-over-https".
+# A config denies it with [smart.networks] dns-over-https = "deny"; every host goes to the
+# host deny rules, every IP address or range to the IP deny rules (lib/render_config.py).
+# A key left out of [smart.networks] is reported in red when making, creating and running the sandbox.
+# hosts: host names, "*.domain" / "**.domain" wildcards allowed. ips: addresses or CIDR ranges.
+# Every value is also checked by kit-scripts/check_network_rules.py.
+
+[networks.dns-over-https]
+description = "DNS over HTTPS endpoints and public DNS resolvers (DNS tunnelling, policy bypass)"
+hosts = [
+  "dns.google",
+  "cloudflare-dns.com",
+  "mozilla.cloudflare-dns.com",
+  "dns.quad9.net",
+]
+ips = [
+  "1.1.1.1",
+  "1.0.0.1",
+  "8.8.8.8",
+  "8.8.4.4",
+  "9.9.9.9",
+]
