@@ -1,12 +1,12 @@
 # Tool catalog: what `[project.tools] install = [...]` can name in a sandbox config.
 # Maintained here once, not per project. Every image is resolved to a digest by
-# make-sandbox.sh, so a tag here is pinned at generation time.
+# chol create, so a tag here is pinned when the sandbox is created.
 #
 # Each tool uses exactly one install method:
 #   image + copy  binaries copied from an official image into the kit (no network
 #                 needed in the sandbox). Only self-contained binaries.
-#   uv_tool       `uv tool install <spec>` inside the sandbox (sbx-create.sh).
-#   go_install    `go install <module@version>` inside the sandbox (sbx-create.sh).
+#   uv_tool       `uv tool install <spec>` inside the sandbox (chol create).
+#   go_install    `go install <module@version>` inside the sandbox (chol create).
 # Optional:
 #   requires      other tools installed first (and added automatically).
 #   command       executable checked on PATH after an in-sandbox install.

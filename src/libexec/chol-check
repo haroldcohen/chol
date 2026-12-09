@@ -8,8 +8,7 @@
 set -euo pipefail
 
 : "${CHOL_ROOT:?run through chol}"
-# Step 1 of the move to the chol CLI: the checkers stay where the kit template has them.
-CHECKERS="${CHOL_ROOT}/template/kit-scripts"
+CHECKERS="${CHOL_ROOT}/lib"
 
 usage() {
   sed -n '2,7s/^# \{0,1\}//p' "$0" >&2

@@ -1,0 +1,140 @@
+# Chol
+
+Claude Code (or Codex) running in a Docker Sandbox: a microVM with its own kernel,
+a default-deny network, one read-write mount (the project), and credentials kept
+on the host. `chol` creates and manages that sandbox from one config file,
+`chol.toml`, at the root of the project.
+
+Formerly Sandman. Beta: expect rough edges.
+
+---
+
+## Install (once per machine)
+
+```bash
+git clone https://github.com/haroldcohen/sandman-mvp.git ~/apps/chol
+cd ~/apps/chol
+./install.sh                 # links ~/.local/bin/chol to src/bin/chol
+chol version
+```
+
+`CHOL_BIN_DIR=/some/bin ./install.sh` installs elsewhere; `./install.sh --uninstall`
+removes the link. Update with `git pull` in the clone.
+
+Prerequisites:
+
+- `sbx` installed and signed in (`sbx login`).
+- `docker` with `buildx` (tool images are pinned by digest when the sandbox is created).
+- bash 4 or later (macOS ships bash 3.2: `brew install bash`).
+- `python3` 3.11 or later.
+
+## Set up a project
+
+1. Write `chol.toml` at the project root, starting from `src/config.example.toml`.
+2. Claude settings: `chol settings > .claude/settings.json` for a new project.
+   With existing settings, keep them, but they must contain everything `chol settings`
+   prints: `chol check settings` lists what is missing, and `chol create` and
+   `chol run` refuse to start until it passes.
+3. GitHub (`[project.vcs] provider = "github"`):
+   - the project is a git repository whose `origin` is the configured repository
+     (`origin` can stay on SSH: inside the sandbox, git rewrites it to HTTPS);
+   - a fine-grained token with access to that repository only: Contents read/write
+     (add Pull requests read/write if the agent opens PRs);
+   - no global GitHub secret (`sbx secret ls -g`; remove one with `sbx secret rm -g github`).
+4. Optional sandbox environment variables in `.sbx/<project>/env` (`KEY=value` per
+   line, no secrets). Read at creation: recreate the sandbox after changing it.
+
+The agent can't edit the config (`Edit(./chol.toml)` is denied in the required Claude
+settings): config changes are yours to make, on the host.
+
+Every command finds the project from the current folder (the closest folder holding
+`.git`) and reads `chol.toml` there; `--config FILE` uses another file.
+
+## 1. Host settings (once per machine)
+
+```bash
+chol setup
+```
+
+Restarts the sbx daemon, so running sandboxes are interrupted.
+
+## 2. Create the sandbox (once)
+
+```bash
+chol create                  # Claude Code
+chol create --agent codex    # or Codex
+```
+
+Generates the kit on the host (`~/.local/share/chol/kits/<project>/`, outside the
+project), creates the sandbox, asks for the GitHub token (stored for this sandbox
+only), sets the agent's git identity and the SSH-to-HTTPS rewrite inside the sandbox,
+restores Claude's memory from the latest backup (if any), applies the network rules,
+installs the tools listed in `[project.tools]` and runs `chol verify`. If any step
+fails, the sandbox is removed. Your host git config (remote, identity) is never touched.
+
+## 3. Start working
+
+```bash
+chol run
+```
+
+Sign in to the agent on first use, and again after each recreate (credentials are
+never backed up). Check GitHub access from inside the sandbox with `git ls-remote origin`.
+
+Claude runs with permission prompts: bypass mode (YOLO) is disabled in
+`.claude/settings.json`.
+
+To copy text from Claude to the host, hold Shift while selecting (terminal copy), or
+use a terminal that supports OSC 52 (kitty, WezTerm, foot, Alacritty).
+
+## Change the network rules
+
+Edit `chol.toml`, then:
+
+```bash
+chol plan     # what would change: + added, - removed (reads only)
+chol apply    # shows the plan, asks, applies, checks again
+```
+
+Only this sandbox's own local rules are managed: global, org and kit rules are listed,
+never changed. A rule added by hand with `sbx policy` is removed by `chol apply`.
+`chol run` warns when the live rules differ from the config.
+
+The image, tools, mounts and secrets still need a recreate (below).
+
+## Remove or recreate the sandbox
+
+Always remove it with `chol rm`, not `sbx rm`: it backs up Claude's memory and history
+(`~/.claude`, without credentials or skills) to `~/.local/share/sbx-memory/<project>/`
+first, and aborts if the backup fails. `chol create` restores the latest backup.
+
+```bash
+chol rm
+chol create
+```
+
+Old backups are never deleted automatically.
+
+## Checks
+
+Every command checks the network rules before using them, and stops if a host, IP
+range or path looks unsafe (homoglyph, injection, obfuscated IP...). `chol create`,
+`chol run` and `chol apply` also print, in red, the `[smart.networks]` groups the
+config does not deny (tunnels, request catchers, cloud metadata...).
+
+```bash
+chol check network config chol.toml   # network values of a config
+chol check settings                   # .claude/settings.json against the config
+chol verify                           # boundary checks from the host
+```
+
+## Day-to-day sbx commands
+
+```bash
+sbx ls                                    # list sandboxes
+sbx                                       # interactive dashboard
+sbx policy ls <project> --wide | less -S
+sbx policy log <project>                  # what was allowed or blocked
+sbx exec <project> -- bash                # shell inside the sandbox
+sbx stop <project>                        # pause, keeps login and state
+```

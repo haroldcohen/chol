@@ -1,6 +1,6 @@
-# Sandbox config for ./make-sandbox.sh --config <this-file> --output <new-folder>
+# Sandbox config for chol: chol.toml at the project root (or chol COMMAND --config <this-file>).
 # Rules are added on top of the base (lib/policy.base.toml and
-# template/.claude/settings.json): nothing here can remove or override a base rule.
+# share/claude-settings.json): nothing here can remove or override a base rule.
 # Required: [project] name and [project.vcs] provider (+ url for github).
 # Everything else is optional. Unknown keys are rejected. Variables, replaced as
 # plain text (never evaluated): "$PROJECT" (project name); with provider "github",
@@ -11,7 +11,7 @@
 name = "sandman-example"
 
 # Version control.
-#   provider = "github": sbx-create.sh checks that origin is this repository and
+#   provider = "github": chol create checks that origin is this repository and
 #     asks for a token scoped to it. Generated automatically: git fetch/push on this
 #     repository only, and a DELETE deny on api.github.com. api.github.com itself is
 #     only reachable through the HTTP allow rules below.
@@ -33,8 +33,8 @@ install = ["go", "gitleaks", "pre-commit", "osv-scanner"]
 name = "Owner (Claude Sandbox)"
 email = "noreply@anthropic.com"
 
-# Claude Code permission rules, added to the generated .claude/settings.json
-# (and to the reference checked by scripts/check_claude_settings.py).
+# Claude Code permission rules, added to the required .claude/settings.json
+# (printed by chol settings, checked by chol check settings, run and create).
 # A rule may appear in only one of allow / ask / deny, base included.
 # allow: scoped rules only, e.g. "Bash(make test:*)" or "mcp__server__tool";
 #        no bare tool ("Bash"), no catch-all ("Bash(*)").
@@ -43,11 +43,11 @@ allow = []
 ask = []
 deny = []
 
-# Smart: higher-level options, turned into network rules by make-sandbox.sh.
+# Smart: higher-level options, turned into network rules by chol.
 # networks: groups of hosts and IP ranges to deny, by key, from the register
 # lib/smart_registers/networks/ ("deny" is the only value). A key left out keeps
-# its hosts reachable and is reported in red by make-sandbox.sh, sbx-create.sh
-# and agent.sh. Unknown keys are rejected.
+# its hosts reachable and is reported in red by chol create, chol run and
+# chol apply. Unknown keys are rejected.
 [smart.networks]
 tunnels = "deny"                  # ngrok, Cloudflare quick tunnels, localtunnel, serveo
 request-catchers = "deny"         # webhook.site, requestbin, pipedream

@@ -9,11 +9,11 @@ and multiple encodings. It never contacts a host: every check is local.
 The same checks run on two inputs:
 
     python3 -I check_network_rules.py config FILE.toml [FILE.toml ...]
-        Sandbox config files (make-sandbox.sh, before generating). Reads
+        Sandbox config files (chol check network config). Reads
         [policy.network.*], [tools.*.network] and [project.vcs] url.
         Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py register FILE.toml [FILE.toml ...]
-        Register files (make-sandbox.sh, before generating): every url and alias
+        Register files (chol check network register, CI): every url and alias
         of every topic, every host and IP range of every network group.
         Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py policy scripts/sbx-policy.sh

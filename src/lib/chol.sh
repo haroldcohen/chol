@@ -3,7 +3,7 @@
 # NUL-terminated entries (render_config.py query): never evaluated.
 
 CHOL_LIB="${CHOL_ROOT:?run through chol}/lib"
-CHOL_CHECKERS="${CHOL_ROOT}/template/kit-scripts"
+CHOL_CHECKERS="$CHOL_LIB"
 CHOL_CONFIG_NAME="chol.toml"
 
 chol_die() { echo "ERROR: $*" >&2; exit 1; }

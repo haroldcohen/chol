@@ -8,7 +8,7 @@
 # aliases: other host names of the same site only (www, an old name that redirects),
 #   written out: nothing is ever added automatically. A different service (CDN,
 #   package files, API) is its own url entry.
-# Every URL and alias is also checked by kit-scripts/check_network_rules.py.
+# Every URL and alias is also checked by lib/check_network_rules.py.
 
 [cybersecurity.ai.frameworks]
 description = "AI security frameworks, principles and guidance"

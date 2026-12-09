@@ -5,7 +5,7 @@ kind: mixin
 displayName: __PROJECT__
 description: Docker sandbox for __PROJECT__
 
-# Tools from lib/tools.toml (images pinned by digest by make-sandbox.sh)
+# Tools from lib/tools.toml (images pinned by digest by chol create)
 # @KIT:BUILD@
 
 capabilities:

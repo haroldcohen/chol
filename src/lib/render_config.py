@@ -1,7 +1,7 @@
 """Render a sandbox config into the generated package.
 
 The config file is required: it names the project ([project] name) and its
-version control ([project.vcs] provider = "github" with a url, or "none"). The base (lib/policy.base.toml, template .claude/settings.json) is merged
+version control ([project.vcs] provider = "github" with a url, or "none"). The base (lib/policy.base.toml, share/claude-settings.json) is merged
 with it. A config can only add rules: base rules are never removed. The merged result
 is rejected if:
 
@@ -14,7 +14,7 @@ Variables in any string value (base and config) are replaced as plain text, neve
 evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
 "$REPO" (from [project.vcs] url). Using "$OWNER" or "$REPO" without them is rejected.
 
-Usage (called by make-sandbox.sh):
+Usage (called by the chol commands):
 
     python3 -I lib/render_config.py name CONFIG_TOML
     python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]
@@ -1935,7 +1935,7 @@ def render_output(
 LIB = Path(__file__).resolve().parent
 DEFAULT_BASE = LIB / "policy.base.toml"
 DEFAULT_TOOLS = LIB / "tools.toml"
-DEFAULT_CLAUDE_SETTINGS = LIB.parent / "template" / ".claude" / "settings.json"
+DEFAULT_CLAUDE_SETTINGS = LIB.parent / "share" / "claude-settings.json"
 
 
 def tool_entry(tool: Tool) -> str:
@@ -2011,7 +2011,7 @@ def run_query(key: str, config: Path, config_project_path: str | None = None) ->
 
 # --- Kit: the sbx kit folder, for chol create -------------------------------------
 
-KIT_TEMPLATE = LIB.parent / "template" / ".sbx" / "__PROJECT__"
+KIT_TEMPLATE = LIB.parent / "share" / "kit"
 
 
 def write_kit(config: Path, output: Path, config_project_path: str | None = None) -> Problems:
@@ -2023,9 +2023,9 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
     loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, settings, config_project_path)
     if loaded is None:
         return problems
-    template_kit = read_text(KIT_TEMPLATE / "__PROJECT__.yaml").replace("__PROJECT__", loaded.name)
-    template_context = read_text(KIT_TEMPLATE / "__PROJECT__-context.md").replace("__PROJECT__", loaded.name)
-    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "__PROJECT__.yaml"))
+    template_kit = read_text(KIT_TEMPLATE / "kit.yaml").replace("__PROJECT__", loaded.name)
+    template_context = read_text(KIT_TEMPLATE / "context.md").replace("__PROJECT__", loaded.name)
+    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "kit.yaml"))
     if marker:
         return marker
     if not output.is_dir() or output.is_symlink() or any(output.iterdir()):
