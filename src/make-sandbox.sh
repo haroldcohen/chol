@@ -79,9 +79,23 @@ find "$OUT" -type f | while IFS= read -r file; do
   mv "${file}.tmp" "$file"
 done
 
+# --- Config path inside the project: the agent is denied editing it ------------
+# Project root = the git repository holding the config (physical paths, so
+# symlinks don't hide it). Outside a git repository: no rule, with a warning.
+CONFIG_IN_PROJECT=()
+if ROOT="$(git -C "$(dirname "$CONFIG")" rev-parse --show-toplevel 2>/dev/null)"; then
+  ROOT="$(cd "$ROOT" && pwd -P)"
+  CONFIG_REAL="$(cd "$(dirname "$CONFIG")" && pwd -P)/$(basename "$CONFIG")"
+  CONFIG_IN_PROJECT=("${CONFIG_REAL#"${ROOT}/"}")
+  echo "== Agent denied editing the config: Edit(./${CONFIG_IN_PROJECT[0]})"
+else
+  echo "WARNING: ${CONFIG} is not in a git repository: no rule denies the agent editing it." >&2
+fi
+
 # --- Config: network policy, Claude permissions, git identity, repository, tools
 echo "== Rendering sandbox config from ${CONFIG}"
 python3 -I "${HERE}/lib/render_config.py" render "${HERE}/lib/policy.base.toml" "${HERE}/lib/tools.toml" "$CONFIG" "$OUT" \
+  ${CONFIG_IN_PROJECT[@]+"${CONFIG_IN_PROJECT[@]}"} \
   || { rm -rf "$OUT"; die "sandbox config rejected: output removed."; }
 
 # Reference copy of the Claude settings, checked against the project's own

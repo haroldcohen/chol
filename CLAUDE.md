@@ -24,7 +24,7 @@ src/make-sandbox.sh --config sandman.toml --output /path/to/sandman-mvp-sbx
 python3 -I src/lib/render_config.py name sandman.toml
 
 # Render step only (what make-sandbox.sh calls after copying the template)
-python3 -I src/lib/render_config.py render src/lib/policy.base.toml src/lib/tools.toml CONFIG.toml OUT_DIR
+python3 -I src/lib/render_config.py render src/lib/policy.base.toml src/lib/tools.toml CONFIG.toml OUT_DIR [CONFIG_PATH_IN_PROJECT]
 
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs, or of a rendered policy script
 python3 -I src/template/kit-scripts/check_network_rules.py config src/lib/policy.base.toml src/lib/tools.toml sandman.toml
@@ -59,7 +59,7 @@ The template's scripts live in `src/template/kit-scripts/`, renamed to `scripts/
 
 **Sandbox state** (`src/template/kit-scripts/sbx_state.py`, wrapped by the kit's `scripts/sbx-plan.sh` and `scripts/sbx-apply.sh`, host only): compares the live network rules (`sbx policy ls <sandbox> --json`, read every time, no state file) with the rule arrays of the kit's `sbx-policy.sh`, like `terraform plan`/`apply`. Only editable local rules scoped to the sandbox are managed; others are listed and left alone. Comparison is normalized (lowercase hosts, IPs as CIDR, `/**` for no path, `:443` ignored on HTTP hosts); `sbx` commands use the value as written in `sbx-policy.sh`. Apply order keeps the sandbox closed: new deny rules, removals (allow rules first), then re-added and allow rules; `sbx` refuses a rule identical to an existing one. Network rules only for now; the image, tools, mounts and secrets still need a recreate.
 
-**Merge rules** (enforced in `render_config.py`): a config can only *add* rules, never remove base ones. Unknown keys are rejected. The merged result is rejected on conflicts: a host both allowed and denied, an allowed IP inside a denied range, the same HTTP rule both allowed and denied, or a Claude permission in more than one of allow/ask/deny. `$PROJECT`, `$OWNER` and `$REPO` are replaced as plain text, never evaluated. With `[project.vcs] provider = "github"`, the git fetch/push rules for that one repository are generated automatically. Each tool in `tools.toml` brings its own network rules and requirements.
+**Merge rules** (enforced in `render_config.py`): a config can only *add* rules, never remove base ones. Unknown keys are rejected. The merged result is rejected on conflicts: a host both allowed and denied, an allowed IP inside a denied range, the same HTTP rule both allowed and denied, or a Claude permission in more than one of allow/ask/deny. `$PROJECT`, `$OWNER` and `$REPO` are replaced as plain text, never evaluated. With `[project.vcs] provider = "github"`, the git fetch/push rules for that one repository are generated automatically. Each tool in `tools.toml` brings its own network rules and requirements. When the config sits in a git repository, `make-sandbox.sh` passes its path relative to the repository root, and the render adds the deny rule `Edit(./<path>)`: the agent can't edit the config it runs under (a config that allows it fails the render).
 
 `render_config.py` uses a functional style: small pure functions that return `Parsed` values carrying a list of problems, combined with `merge_*`/`combine`/`pipe`. Errors are collected, not raised. Keep to that style and to the standard library.
 

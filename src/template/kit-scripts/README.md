@@ -31,6 +31,9 @@ on the host. The sandbox is named `__PROJECT__`. Run the steps below in order.
   after changing it.
 - `.sbx/__PROJECT__/config.toml` is the config this kit was generated from: change
   it and render the kit again (`make-sandbox.sh --config`) to change the sandbox.
+  The agent can't edit it (`.sbx/**` is denied), nor the config the kit was rendered
+  from when it sits in the project's git repository (`Edit(./<its path>)` is denied).
+  Config changes are yours to make, on the host.
 - Needs `python3` 3.10 or later on the host (settings and network rule checks).
 
 ## 1. Host settings (once per machine)

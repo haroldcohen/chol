@@ -100,6 +100,8 @@ ABSOLUTE_PATH = re.compile(r"(/[A-Za-z0-9._-]+)+")
 UV_TOOL_SPEC = re.compile(r"[A-Za-z0-9._-]+==[A-Za-z0-9._+!-]+")
 GO_MODULE_VERSION = re.compile(r"[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@v[0-9][A-Za-z0-9.+-]*")
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# The config's path inside the project, as written into a Claude deny rule
+CONFIG_PROJECT_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 TOOL_KEYS = ("image", "copy", "uv_tool", "go_install", "requires", "command", "network")
 # smart.safe-websearch: topics of the register of sites an agent may read
 TOPIC_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -1744,15 +1746,31 @@ def parse_named_document(named: tuple[str, Table]) -> Parsed:
     return parse_toml_document(*named)
 
 
+def config_guard(project_path: str | None) -> Parsed:
+    """A Claude deny rule on the config file, when it lives inside the project (path relative to its root)."""
+    if project_path is None:
+        return Parsed(SandboxConfig(), ())
+    segments = project_path.split("/")
+    if not CONFIG_PROJECT_PATH.fullmatch(project_path) or any(segment in (".", "..") for segment in segments):
+        return only_problems((f"config path inside the project: invalid path {project_path!r}",))
+    return Parsed(SandboxConfig(claude=ClaudePermissions(deny=(f"Edit(./{project_path})",))), ())
+
+
 def load_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, smart: SmartRegisters
+    base: Path,
+    config: Path,
+    variables: Mapping[str, str],
+    claude_settings: Table,
+    catalog: Catalog,
+    smart: SmartRegisters,
+    guard: Parsed,
 ) -> Parsed:
-    """Base Claude permissions + base TOML + config + tool and smart rules, merged and checked."""
+    """Base Claude permissions + config guard + base TOML + config + tool and smart rules, merged and checked."""
     base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
     build: Callable[[Iterable[Path]], Parsed] = pipe(
         partial(map, partial(read_document, variables=variables)),
         partial(map, parse_named_document),
-        partial(chain, (base_claude,)),
+        partial(chain, (base_claude, guard)),
         combine,
         partial(with_tools, catalog),
         with_vcs,
@@ -1811,8 +1829,14 @@ def outputs_for(output: Path, project: str) -> Outputs:
     )
 
 
-def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -> Problems:
-    """Check everything, then rewrite the generated files only if there is no problem."""
+def render_output(  # pylint: disable=too-many-locals
+    base: Path, tools_catalog: Path, config: Path, output: Path, config_project_path: str | None = None
+) -> Problems:
+    """Check everything, then rewrite the generated files only if there is no problem.
+
+    config_project_path: the config's path relative to the project root, when it lives in the
+    project; the agent is then denied editing it.
+    """
     project, name_problems_ = read_project_name(config)
     if project is None:
         return name_problems_
@@ -1829,7 +1853,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
     smart = SmartRegisters(Websearch(register, bundles), groups)
-    parsed = load_config(base, config, variables, settings, catalog, smart)
+    parsed = load_config(base, config, variables, settings, catalog, smart, config_guard(config_project_path))
     problems = (
         catalog_problems
         + register_problems
@@ -1880,7 +1904,10 @@ def run_name(config: Path) -> int:
     return 0
 
 
-USAGE = "usage: render_config.py name CONFIG_TOML | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR"
+USAGE = (
+    "usage: render_config.py name CONFIG_TOML"
+    " | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]"
+)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -1889,8 +1916,9 @@ def main(argv: Sequence[str]) -> int:
     try:
         if command == "name" and len(arguments) == 1:
             return run_name(Path(arguments[0]))
-        if command == "render" and len(arguments) == 4:
-            return report(render_output(*map(Path, arguments)))
+        if command == "render" and len(arguments) in (4, 5):
+            base, tools, config, output = map(Path, arguments[:4])
+            return report(render_output(base, tools, config, output, *arguments[4:]))
     except ConfigError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
