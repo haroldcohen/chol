@@ -44,6 +44,21 @@ ask = []
 deny = []
 
 # Smart: higher-level options, turned into network rules by make-sandbox.sh.
+# networks: groups of hosts and IP ranges to deny, by key, from the register
+# lib/smart_registers/networks/ ("deny" is the only value). A key left out keeps
+# its hosts reachable and is reported in red by make-sandbox.sh, sbx-create.sh
+# and agent.sh. Unknown keys are rejected.
+[smart.networks]
+tunnels = "deny"                  # ngrok, Cloudflare quick tunnels, localtunnel, serveo
+request-catchers = "deny"         # webhook.site, requestbin, pipedream
+oast = "deny"                     # out-of-band callbacks (oast.*, interact.sh)
+paste-file-drops = "deny"         # pastebin, transfer.sh, file.io, 0x0.st...
+chat-webhooks = "deny"            # Discord, Telegram bots
+dns-over-https = "deny"           # DoH endpoints and public DNS resolvers
+cloud-metadata-endpoint = "deny"  # 169.254.169.254, metadata.google.internal
+host-internals = "deny"           # host.docker.internal, gateway.docker.internal
+private-networks = "deny"         # private, CGNAT, loopback, link-local, NAT64
+
 # safe-websearch: sites the agent may read (GET and HEAD only), picked by topic from
 # the register lib/smart_registers/safe_websearch/topics/. A topic includes its subtopics:
 # "cybersecurity" takes all of them, "cybersecurity::ai" only the AI ones.
@@ -67,47 +82,7 @@ bundles = [
 allow = [
  "api.anthropic.com",
 ]
-deny = [
- # Tunnels, request catchers, out-of-band (OAST) services
- "ngrok.io",
- "*.ngrok.io",
- "*.ngrok-free.app",
- "*.ngrok.app",
- "*.trycloudflare.com",
- "*.loca.lt",
- "serveo.net",
- "*.serveo.net",
- "webhook.site",
- "*.webhook.site",
- "*.requestbin.net",
- "*.pipedream.net",
- "*.oast.fun",
- "*.oast.me",
- "*.oast.live",
- "*.oast.pro",
- "*.oast.site",
- "*.oast.online",
- "*.interact.sh",
- # Paste and file drops
- "pastebin.com",
- "transfer.sh",
- "file.io",
- "0x0.st",
- "paste.ee",
- "hastebin.com",
- # Host / cloud internals
- "host.docker.internal",
- "gateway.docker.internal",
- "metadata.google.internal",
- # Chat webhooks
- "discordapp.com",
- "api.telegram.org",
- # DNS over HTTPS
- "dns.google",
- "cloudflare-dns.com",
- "mozilla.cloudflare-dns.com",
- "dns.quad9.net",
-]
+deny = []
 
 # HTTP rules. Keys are methods:
 #   any, get, head, options, delete, put, post, patch,
@@ -163,25 +138,4 @@ patch = []
 # deny always wins.
 [policy.network.ip]
 allow = []
-deny = [
- # Public DNS resolvers
- "1.1.1.1",
- "1.0.0.1",
- "8.8.8.8",
- "8.8.4.4",
- "9.9.9.9",
- # IPv4: "this network", private, CGNAT (Tailscale), loopback, link-local
- "0.0.0.0/8",
- "10.0.0.0/8",
- "100.64.0.0/10",
- "127.0.0.0/8",
- "169.254.0.0/16",
- "172.16.0.0/12",
- "192.168.0.0/16",
- # IPv6: loopback, unique local, link-local
- "::1/128",
- "fc00::/7",
- "fe80::/10",
- # NAT64: IPv6 form that reaches IPv4 addresses on IPv6-only networks
- "64:ff9b::/96",
-]
+deny = []
