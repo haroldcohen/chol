@@ -1,5 +1,13 @@
 # Chol
 
+*Chol* (חול) is Hebrew for **sand**, as in sandbox. It is also the name of a mythical
+bird that Jewish tradition identifies with the **phoenix**, reborn from its own ashes
+(Job 29:18).
+
+Both fit. Chol puts your coding agent in a sandbox. When it is time to rebuild that
+sandbox, Chol removes it and brings it back from one config file, with the agent's
+memory restored.
+
 Claude Code (or Codex) running in a Docker Sandbox: a microVM with its own kernel,
 a default-deny network, one read-write mount (the project), and credentials kept
 on the host. `chol` creates and manages that sandbox from one config file,
