@@ -82,6 +82,7 @@ urls = [
   { url = "https://scorecard.dev" },
   { url = "https://www.iso.org/standard/27001" },
   { url = "https://www.pcisecuritystandards.org" },
+  { url = "https://irp.fas.org/nsa/rainbow/tg005.htm" },
 ]
 
 [cybersecurity.agencies]
