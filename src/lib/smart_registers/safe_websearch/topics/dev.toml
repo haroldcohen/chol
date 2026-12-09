@@ -26,7 +26,6 @@ urls = [
 description = "Python package index"
 urls = [
   { url = "https://pypi.org" },
-  { url = "https://files.pythonhosted.org" },
 ]
 
 [dev.python.tooling]
@@ -150,15 +149,12 @@ urls = [
 ]
 
 [dev.javascript.packages]
-description = "JavaScript package registries and CDNs"
+description = "JavaScript package registries"
 urls = [
   { url = "https://www.npmjs.com" },
-  { url = "https://registry.npmjs.org" },
   { url = "https://docs.npmjs.com" },
   { url = "https://jsr.io" },
   { url = "https://www.jsdelivr.com" },
-  { url = "https://cdn.jsdelivr.net" },
-  { url = "https://unpkg.com" },
 ]
 
 [dev.javascript.tooling]
@@ -216,8 +212,6 @@ urls = [
 description = "Rust crates registry and crate docs"
 urls = [
   { url = "https://crates.io" },
-  { url = "https://static.crates.io" },
-  { url = "https://index.crates.io" },
   { url = "https://docs.rs" },
 ]
 
@@ -235,11 +229,9 @@ urls = [
 ]
 
 [dev.go.packages]
-description = "Go module index and proxy"
+description = "Go module index"
 urls = [
   { url = "https://pkg.go.dev" },
-  { url = "https://proxy.golang.org" },
-  { url = "https://sum.golang.org" },
 ]
 
 [dev.java.core]
@@ -254,8 +246,6 @@ urls = [
 description = "Maven Central"
 urls = [
   { url = "https://central.sonatype.com" },
-  { url = "https://repo.maven.apache.org" },
-  { url = "https://repo1.maven.org" },
 ]
 
 [dev.java.build]
@@ -279,7 +269,6 @@ description = ".NET docs and NuGet"
 urls = [
   { url = "https://learn.microsoft.com/en-us/dotnet/" },
   { url = "https://www.nuget.org" },
-  { url = "https://api.nuget.org" },
 ]
 
 [dev.shell]
@@ -367,9 +356,6 @@ description = "Containers, Kubernetes and image registries"
 urls = [
   { url = "https://docs.docker.com" },
   { url = "https://hub.docker.com" },
-  { url = "https://registry-1.docker.io" },
-  { url = "https://auth.docker.io" },
-  { url = "https://production.cloudflare.docker.com" },
   { url = "https://podman.io" },
   { url = "https://kubernetes.io" },
   { url = "https://helm.sh" },
