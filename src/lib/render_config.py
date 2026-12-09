@@ -17,7 +17,8 @@ evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
 Usage (called by make-sandbox.sh):
 
     python3 -I lib/render_config.py name CONFIG_TOML
-    python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR
+    python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]
+    python3 -I lib/render_config.py query KEY CONFIG_TOML [CONFIG_PATH_IN_PROJECT]
 
 `name` prints the validated project name. `render` rewrites, under OUTPUT_DIR,
 scripts/sbx-policy.sh, .claude/settings.json, the kit's build block, the tool
@@ -35,6 +36,19 @@ the topics they include.
 [smart.networks] denies groups of hosts and IP ranges by key (tunnels = "deny"),
 from lib/smart_registers/networks/ (one file per key); an unknown key fails, and
 every key left out is reported as a warning.
+`query` (called by the chol commands) runs the same checks as `render`, with the
+base, the catalog and the base Claude settings found next to this script, then
+prints one value list of the merged config, each entry followed by a NUL byte
+(read in bash with `mapfile -d ''`; never evaluated):
+
+    project              name=, vcs_provider=, repo_url=, repo_slug=, git_name=, git_email=
+    allow-hosts          hosts and IP ranges to allow
+    deny-hosts           hosts and IP ranges to deny
+    http-rules           decision|host|METHOD|path (empty path = all paths)
+    tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
+    networks-not-denied  key|description of the smart.networks keys left out
+    claude-settings      the merged .claude/settings.json (JSON, not NUL-separated)
+
 Requires Python 3.11+ (tomllib). Standard library only.
 """
 
@@ -1829,45 +1843,69 @@ def outputs_for(output: Path, project: str) -> Outputs:
     )
 
 
-def render_output(  # pylint: disable=too-many-locals
-    base: Path, tools_catalog: Path, config: Path, output: Path, config_project_path: str | None = None
-) -> Problems:
-    """Check everything, then rewrite the generated files only if there is no problem.
+@dataclass(frozen=True)
+class Project:
+    """A config merged with the base, the tool catalog and the registers, every check passed."""
+
+    name: str
+    config: SandboxConfig
+    catalog: Catalog
+    groups: tuple[NetworkGroup, ...]
+    claude_settings: Table
+
+
+def load_project(  # pylint: disable=too-many-locals
+    base: Path, tools_catalog: Path, config: Path, claude_settings: Table, config_project_path: str | None = None
+) -> tuple[Project | None, Problems]:
+    """The config merged with every input and checked, or None and the problems.
 
     config_project_path: the config's path relative to the project root, when it lives in the
     project; the agent is then denied editing it.
     """
     project, name_problems_ = read_project_name(config)
     if project is None:
-        return name_problems_
+        return None, name_problems_
     catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
     register, register_problems = read_register(SAFE_WEBSEARCH_TOPICS)
     bundles, bundle_problems = read_bundles(SAFE_WEBSEARCH_BUNDLES, register)
     groups, group_problems = read_network_groups(NETWORKS_REGISTER)
-    files = outputs_for(output, project)
-    settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
-    kit, create = read_text(files.kit), read_text(files.create_script)
-    warnings = read_text(files.smart_warnings)
     raw_config = read_toml(config)
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
     smart = SmartRegisters(Websearch(register, bundles), groups)
-    parsed = load_config(base, config, variables, settings, catalog, smart, config_guard(config_project_path))
+    guard = config_guard(config_project_path)
+    parsed = load_config(base, config, variables, claude_settings, catalog, smart, guard)
     problems = (
-        catalog_problems
-        + register_problems
-        + bundle_problems
-        + group_problems
-        + variable_problems
-        + parsed.problems
+        catalog_problems + register_problems + bundle_problems + group_problems + variable_problems + parsed.problems
+    )
+    if problems:
+        return None, problems
+    return Project(project, parsed.config, catalog, groups, claude_settings), ()
+
+
+def render_output(
+    base: Path, tools_catalog: Path, config: Path, output: Path, config_project_path: str | None = None
+) -> Problems:
+    """Check everything, then rewrite the generated files only if there is no problem."""
+    project, name_problems_ = read_project_name(config)
+    if project is None:
+        return name_problems_
+    files = outputs_for(output, project)
+    settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
+    kit, create = read_text(files.kit), read_text(files.create_script)
+    warnings = read_text(files.smart_warnings)
+    loaded, load_problems = load_project(base, tools_catalog, config, settings, config_project_path)
+    problems = (
+        load_problems
         + marker_problems(script)
         + single_marker_problems(kit, KIT_BUILD_MARKER, str(files.kit))
         + single_marker_problems(create, TOOLS_INSTALL_MARKER, str(files.create_script))
         + single_marker_problems(warnings, NETWORKS_WARNING_MARKER, str(files.smart_warnings))
     )
-    if problems:
+    if problems or loaded is None:
         return problems
+    parsed, catalog, groups = loaded, loaded.catalog, loaded.groups
     tools = resolved_tools(catalog, parsed.config.tools)
     images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
     files.policy_script.write_text(render_policy_script(script, parsed.config.network), encoding="utf-8")
@@ -1884,6 +1922,75 @@ def render_output(  # pylint: disable=too-many-locals
     for path in placeholder_files(output):
         path.write_text(render_placeholders(read_text(path), values, quoting_for(path)), encoding="utf-8")
     return ()
+
+
+# --- Query: the merged config's values, for the chol commands -------------------
+
+LIB = Path(__file__).resolve().parent
+DEFAULT_BASE = LIB / "policy.base.toml"
+DEFAULT_TOOLS = LIB / "tools.toml"
+DEFAULT_CLAUDE_SETTINGS = LIB.parent / "template" / ".claude" / "settings.json"
+
+
+def tool_entry(tool: Tool) -> str:
+    """The "name|kind|spec|command" form: kind is uv, go or image."""
+    kind, spec = (
+        ("uv", tool.uv_tool) if tool.uv_tool else ("go", tool.go_install) if tool.go_install else ("image", tool.image)
+    )
+    return f"{tool.name}|{kind}|{spec or ''}|{tool.command or tool.name}"
+
+
+def project_entries(project: ProjectSettings, name: str) -> tuple[str, ...]:
+    """The "key=value" entries of the project settings (placeholder values of the kit)."""
+    values = placeholder_values(project)
+    return (
+        f"name={name}",
+        f"vcs_provider={values['__VCS_PROVIDER__']}",
+        f"repo_url={values['__REPO_URL__']}",
+        f"repo_slug={values['__REPO_SLUG__']}",
+        f"git_name={values['__GIT_NAME__']}",
+        f"git_email={values['__GIT_EMAIL__']}",
+    )
+
+
+QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
+    "project": lambda loaded: project_entries(loaded.config.project, loaded.name),
+    "allow-hosts": lambda loaded: tuple(chain(loaded.config.network.allow_hosts, loaded.config.network.allow_networks)),
+    "deny-hosts": lambda loaded: tuple(chain(loaded.config.network.deny_hosts, loaded.config.network.deny_networks)),
+    "http-rules": lambda loaded: tuple(map(http_rule_entry, loaded.config.network.http_rules)),
+    "tools": lambda loaded: tuple(map(tool_entry, resolved_tools(loaded.catalog, loaded.config.tools))),
+    "networks-not-denied": lambda loaded: tuple(
+        f"{group.name}|{group.description}" for group in networks_not_denied(loaded.groups, loaded.config)
+    ),
+}
+QUERY_KEYS = (*QUERIES, "claude-settings")
+
+
+def query_output(key: str, loaded: Project) -> tuple[bytes | None, Problems]:
+    """The query's output: NUL-terminated entries, or the settings JSON. None if a value holds a NUL."""
+    if key == "claude-settings":
+        return render_claude_settings(loaded.claude_settings, loaded.config.claude).encode("utf-8"), ()
+    entries = QUERIES[key](loaded)
+    with_nul = tuple(entry for entry in entries if "\0" in entry)
+    if with_nul:
+        return None, tuple(f"query {key}: value holds a NUL character: {entry!r}" for entry in with_nul)
+    return b"".join(entry.encode("utf-8") + b"\0" for entry in entries), ()
+
+
+def run_query(key: str, config: Path, config_project_path: str | None = None) -> int:
+    """`query` command: print one value list of the merged, checked config."""
+    if key not in QUERY_KEYS:
+        print(f"ERROR: unknown query {key!r}: use one of {', '.join(QUERY_KEYS)}", file=sys.stderr)
+        return 2
+    settings = read_json_table(DEFAULT_CLAUDE_SETTINGS)
+    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, settings, config_project_path)
+    if loaded is None:
+        return report(problems)
+    output, output_problems = query_output(key, loaded)
+    if output is None:
+        return report(output_problems)
+    sys.stdout.buffer.write(output)
+    return 0
 
 
 def report(problems: Problems) -> int:
@@ -1907,6 +2014,7 @@ def run_name(config: Path) -> int:
 USAGE = (
     "usage: render_config.py name CONFIG_TOML"
     " | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]"
+    f" | query {{{'|'.join(QUERY_KEYS)}}} CONFIG_TOML [CONFIG_PATH_IN_PROJECT]"
 )
 
 
@@ -1919,6 +2027,8 @@ def main(argv: Sequence[str]) -> int:
         if command == "render" and len(arguments) in (4, 5):
             base, tools, config, output = map(Path, arguments[:4])
             return report(render_output(base, tools, config, output, *arguments[4:]))
+        if command == "query" and len(arguments) in (2, 3):
+            return run_query(arguments[0], Path(arguments[1]), *arguments[2:])
     except ConfigError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

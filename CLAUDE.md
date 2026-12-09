@@ -26,6 +26,11 @@ python3 -I src/lib/render_config.py name sandman.toml
 # Render step only (what make-sandbox.sh calls after copying the template)
 python3 -I src/lib/render_config.py render src/lib/policy.base.toml src/lib/tools.toml CONFIG.toml OUT_DIR [CONFIG_PATH_IN_PROJECT]
 
+# Query one value list of the merged, checked config (same checks as render; NUL-terminated
+# entries, read with mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, tools,
+# networks-not-denied, or claude-settings (JSON). Used by the chol commands.
+python3 -I src/lib/render_config.py query http-rules CONFIG.toml [CONFIG_PATH_IN_PROJECT]
+
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs, or of a rendered policy script
 python3 -I src/template/kit-scripts/check_network_rules.py config src/lib/policy.base.toml src/lib/tools.toml sandman.toml
 python3 -I src/template/kit-scripts/check_network_rules.py register src/lib/smart_registers/safe_websearch/topics/*.toml src/lib/smart_registers/networks/*.toml
