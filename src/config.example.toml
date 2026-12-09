@@ -45,7 +45,7 @@ deny = []
 
 # Smart: higher-level options, turned into network rules by make-sandbox.sh.
 # safe-websearch: sites the agent may read (GET and HEAD only), picked by topic from
-# the register lib/registers/safe-websearch.toml. A topic includes its subtopics:
+# the register lib/smart_registers/safe_websearch/topics/. A topic includes its subtopics:
 # "cybersecurity" takes all of them, "cybersecurity::ai" only the AI ones.
 # Unknown topics, and sites denied by a deny rule below, are rejected.
 [smart.safe-websearch]

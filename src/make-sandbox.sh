@@ -53,7 +53,7 @@ OUT="$(cd "$OUT_PARENT" && pwd)/${OUT_NAME}"
 NETWORK_CHECK="${TEMPLATE}/kit-scripts/check_network_rules.py"
 python3 -I "$NETWORK_CHECK" config "${HERE}/lib/policy.base.toml" "${HERE}/lib/tools.toml" "$CONFIG" \
   || die "unsafe network values: nothing generated."
-python3 -I "$NETWORK_CHECK" register "${HERE}/lib/registers/safe-websearch.toml" \
+python3 -I "$NETWORK_CHECK" register "${HERE}"/lib/smart_registers/safe_websearch/topics/*.toml \
   || die "unsafe register values: nothing generated."
 [[ ! -e "$OUT" && ! -L "$OUT" ]] || die "$OUT already exists: remove it first, or choose another --output."
 case "${OUT}/" in

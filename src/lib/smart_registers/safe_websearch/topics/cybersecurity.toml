@@ -5,8 +5,9 @@
 # Topic names: lowercase letters, digits, '-'. A topic holds either urls or subtopics.
 # url: https only, no port, no userinfo, no query string or fragment.
 #   No path: the whole host. With a path: that path and everything below it.
-# aliases: other host names of the same site (www, redirect target), written out:
-#   nothing is ever added automatically.
+# aliases: other host names of the same site only (www, an old name that redirects),
+#   written out: nothing is ever added automatically. A different service (CDN,
+#   package files, API) is its own url entry.
 # Every URL and alias is also checked by kit-scripts/check_network_rules.py.
 
 [cybersecurity.ai.frameworks]

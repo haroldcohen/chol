@@ -1,0 +1,468 @@
+# Register of smart.safe-websearch: topic "dev".
+# A config selects them with [smart.safe-websearch] topics = ["dev", "dev::python", ...].
+# Rule: each URL has exactly one home (classified by what it IS, not what it's used for).
+# Cross-cutting needs are covered by bundles (see bundles/*.toml).
+# aliases: other host names of the same site only (www, an old name that redirects),
+#   written out: nothing is ever added automatically. A different service (CDN,
+#   package files, API) is its own url entry.
+
+# ---------------------------------------------------------------------------
+# dev::python
+# ---------------------------------------------------------------------------
+
+[dev.python.core]
+description = "Python language, official docs, PEPs and typing"
+urls = [
+  { url = "https://www.python.org" },
+  { url = "https://python.org" },
+  { url = "https://docs.python.org" },
+  { url = "https://peps.python.org" },
+  { url = "https://typing.python.org" },
+  { url = "https://devguide.python.org" },
+  { url = "https://discuss.python.org" },
+]
+
+[dev.python.packages]
+description = "Python package index"
+urls = [
+  { url = "https://pypi.org" },
+  { url = "https://files.pythonhosted.org" },
+]
+
+[dev.python.tooling]
+description = "Packaging, environments, linters, formatters and type checkers"
+urls = [
+  { url = "https://packaging.python.org" },
+  { url = "https://pip.pypa.io" },
+  { url = "https://setuptools.pypa.io" },
+  { url = "https://hatch.pypa.io" },
+  { url = "https://docs.astral.sh" },
+  { url = "https://python-poetry.org" },
+  { url = "https://mypy.readthedocs.io" },
+  { url = "https://microsoft.github.io/pyright/" },
+  { url = "https://black.readthedocs.io" },
+  { url = "https://pre-commit.com" },
+  { url = "https://tox.wiki" },
+  { url = "https://tox.readthedocs.io" },
+  { url = "https://nox.thea.codes" },
+  { url = "https://nox.readthedocs.io" },
+]
+
+[dev.python.frameworks.web]
+description = "Python web and API frameworks, ASGI servers"
+urls = [
+  { url = "https://fastapi.tiangolo.com" },
+  { url = "https://www.djangoproject.com" },
+  { url = "https://docs.djangoproject.com" },
+  { url = "https://www.django-rest-framework.org" },
+  { url = "https://flask.palletsprojects.com" },
+  { url = "https://starlette.dev" },
+  { url = "https://www.starlette.io" },
+  { url = "https://litestar.dev" },
+  { url = "https://www.uvicorn.org" },
+]
+
+[dev.python.frameworks.db]
+description = "Python ORMs, migrations and database drivers"
+urls = [
+  { url = "https://www.sqlalchemy.org" },
+  { url = "https://docs.sqlalchemy.org" },
+  { url = "https://alembic.sqlalchemy.org" },
+  { url = "https://sqlmodel.tiangolo.com" },
+  { url = "https://www.psycopg.org" },
+  { url = "https://redis.readthedocs.io" },
+  { url = "https://pymongo.readthedocs.io" },
+]
+
+[dev.python.frameworks.tasks]
+description = "Python task queues and background workers"
+urls = [
+  { url = "https://docs.celeryq.dev" },
+  { url = "https://dramatiq.io" },
+]
+
+[dev.python.frameworks.cli]
+description = "Python CLI and terminal UI frameworks"
+urls = [
+  { url = "https://typer.tiangolo.com" },
+  { url = "https://click.palletsprojects.com" },
+  { url = "https://rich.readthedocs.io" },
+  { url = "https://textual.textualize.io" },
+]
+
+[dev.python.libs]
+description = "General-purpose Python libraries (validation, HTTP clients, data classes)"
+urls = [
+  { url = "https://docs.pydantic.dev" },
+  { url = "https://www.python-httpx.org" },
+  { url = "https://requests.readthedocs.io" },
+  { url = "https://docs.aiohttp.org" },
+  { url = "https://www.attrs.org" },
+]
+
+[dev.python.scientific]
+description = "Scientific Python: arrays, dataframes, plotting, notebooks, ML basics"
+urls = [
+  { url = "https://numpy.org" },
+  { url = "https://pandas.pydata.org" },
+  { url = "https://docs.pola.rs" },
+  { url = "https://pola.rs" },
+  { url = "https://scipy.org" },
+  { url = "https://docs.scipy.org" },
+  { url = "https://matplotlib.org" },
+  { url = "https://scikit-learn.org" },
+  { url = "https://jupyter.org" },
+  { url = "https://docs.jupyter.org" },
+]
+
+[dev.python.testing]
+description = "Python testing: unit, property-based, BDD, coverage"
+urls = [
+  { url = "https://docs.pytest.org" },
+  { url = "https://hypothesis.readthedocs.io" },
+  { url = "https://hypothesis.works" },
+  { url = "https://behave.readthedocs.io" },
+  { url = "https://pytest-bdd.readthedocs.io" },
+  { url = "https://coverage.readthedocs.io" },
+]
+
+[dev.python.learning]
+description = "Python tutorials and guides"
+urls = [
+  { url = "https://realpython.com" },
+]
+
+# ---------------------------------------------------------------------------
+# dev::javascript
+# ---------------------------------------------------------------------------
+
+[dev.javascript.core]
+description = "JavaScript/TypeScript language and runtimes"
+urls = [
+  { url = "https://developer.mozilla.org" },
+  { url = "https://www.typescriptlang.org" },
+  { url = "https://tc39.es" },
+  { url = "https://nodejs.org" },
+  { url = "https://deno.com" },
+  { url = "https://docs.deno.com" },
+  { url = "https://bun.com" },
+  { url = "https://bun.sh" },
+]
+
+[dev.javascript.packages]
+description = "JavaScript package registries and CDNs"
+urls = [
+  { url = "https://www.npmjs.com" },
+  { url = "https://registry.npmjs.org" },
+  { url = "https://docs.npmjs.com" },
+  { url = "https://jsr.io" },
+  { url = "https://www.jsdelivr.com" },
+  { url = "https://cdn.jsdelivr.net" },
+  { url = "https://unpkg.com" },
+]
+
+[dev.javascript.tooling]
+description = "Package managers, bundlers, linters and formatters"
+urls = [
+  { url = "https://pnpm.io" },
+  { url = "https://yarnpkg.com" },
+  { url = "https://vite.dev" },
+  { url = "https://esbuild.github.io" },
+  { url = "https://webpack.js.org" },
+  { url = "https://eslint.org" },
+  { url = "https://prettier.io" },
+  { url = "https://biomejs.dev" },
+]
+
+[dev.javascript.frameworks.frontend]
+description = "Frontend frameworks and CSS"
+urls = [
+  { url = "https://react.dev" },
+  { url = "https://vuejs.org" },
+  { url = "https://svelte.dev" },
+  { url = "https://angular.dev" },
+  { url = "https://nextjs.org" },
+  { url = "https://nuxt.com" },
+  { url = "https://tailwindcss.com" },
+]
+
+[dev.javascript.frameworks.backend]
+description = "Node.js backend frameworks"
+urls = [
+  { url = "https://expressjs.com" },
+  { url = "https://fastify.dev" },
+  { url = "https://docs.nestjs.com" },
+]
+
+[dev.javascript.testing]
+description = "JavaScript test runners"
+urls = [
+  { url = "https://vitest.dev" },
+  { url = "https://jestjs.io" },
+]
+
+# ---------------------------------------------------------------------------
+# dev::rust, dev::go, dev::java, dev::dotnet, dev::shell
+# ---------------------------------------------------------------------------
+
+[dev.rust.core]
+description = "Rust language, book and standard library"
+urls = [
+  { url = "https://www.rust-lang.org" },
+  { url = "https://doc.rust-lang.org" },
+]
+
+[dev.rust.packages]
+description = "Rust crates registry and crate docs"
+urls = [
+  { url = "https://crates.io" },
+  { url = "https://static.crates.io" },
+  { url = "https://index.crates.io" },
+  { url = "https://docs.rs" },
+]
+
+[dev.rust.ecosystem]
+description = "Major Rust ecosystem projects"
+urls = [
+  { url = "https://tokio.rs" },
+]
+
+[dev.go.core]
+description = "Go language and docs"
+urls = [
+  { url = "https://go.dev" },
+  { url = "https://golang.org" },
+]
+
+[dev.go.packages]
+description = "Go module index and proxy"
+urls = [
+  { url = "https://pkg.go.dev" },
+  { url = "https://proxy.golang.org" },
+  { url = "https://sum.golang.org" },
+]
+
+[dev.java.core]
+description = "Java and Kotlin languages"
+urls = [
+  { url = "https://openjdk.org" },
+  { url = "https://docs.oracle.com/en/java/" },
+  { url = "https://kotlinlang.org" },
+]
+
+[dev.java.packages]
+description = "Maven Central"
+urls = [
+  { url = "https://central.sonatype.com" },
+  { url = "https://repo.maven.apache.org" },
+  { url = "https://repo1.maven.org" },
+]
+
+[dev.java.build]
+description = "Java build tools"
+urls = [
+  { url = "https://maven.apache.org" },
+  { url = "https://gradle.org" },
+  { url = "https://docs.gradle.org" },
+]
+
+[dev.java.frameworks]
+description = "Java frameworks"
+urls = [
+  { url = "https://spring.io" },
+  { url = "https://docs.spring.io" },
+  { url = "https://quarkus.io" },
+]
+
+[dev.dotnet]
+description = ".NET docs and NuGet"
+urls = [
+  { url = "https://learn.microsoft.com/en-us/dotnet/" },
+  { url = "https://www.nuget.org" },
+  { url = "https://api.nuget.org" },
+]
+
+[dev.shell]
+description = "Shell scripting and Linux man pages"
+urls = [
+  { url = "https://www.gnu.org/software/bash/manual/" },
+  { url = "https://www.shellcheck.net" },
+  { url = "https://man7.org" },
+]
+
+# ---------------------------------------------------------------------------
+# dev::architecture, dev::testing, dev::specs
+# ---------------------------------------------------------------------------
+
+[dev.architecture]
+description = "Software architecture: DDD, hexagonal, EDA, microservices, integration patterns"
+urls = [
+  { url = "https://martinfowler.com" },
+  { url = "https://www.martinfowler.com" },
+  { url = "https://microservices.io" },
+  { url = "https://www.domainlanguage.com" },
+  { url = "https://domainlanguage.com" },
+  { url = "https://alistair.cockburn.us" },
+  { url = "https://www.enterpriseintegrationpatterns.com" },
+  { url = "https://enterpriseintegrationpatterns.com" },
+  { url = "https://eventstorming.com" },
+  { url = "https://www.eventstorming.com" },
+  { url = "https://www.cosmicpython.com" },
+  { url = "https://github.com/ddd-crew" },
+  { url = "https://c4model.com" },
+  { url = "https://12factor.net" },
+  { url = "https://adr.github.io" },
+  { url = "https://www.asyncapi.com" },
+  { url = "https://cloudevents.io" },
+  { url = "https://aws.amazon.com/architecture/" },
+  { url = "https://refactoring.guru" },
+]
+
+[dev.testing]
+description = "Language-agnostic testing: BDD, E2E, contract, load, containers"
+urls = [
+  { url = "https://cucumber.io" },
+  { url = "https://playwright.dev" },
+  { url = "https://www.selenium.dev" },
+  { url = "https://testcontainers.com" },
+  { url = "https://docs.pact.io" },
+  { url = "https://grafana.com/docs/k6/" },
+]
+
+[dev.specs]
+description = "Internet, web and data-format specifications"
+urls = [
+  { url = "https://www.rfc-editor.org" },
+  { url = "https://datatracker.ietf.org" },
+  { url = "https://www.iana.org" },
+  { url = "https://www.w3.org" },
+  { url = "https://whatwg.org" },
+  { url = "https://spec.whatwg.org" },
+  { url = "https://html.spec.whatwg.org" },
+  { url = "https://dom.spec.whatwg.org" },
+  { url = "https://fetch.spec.whatwg.org" },
+  { url = "https://url.spec.whatwg.org" },
+  { url = "https://spec.openapis.org" },
+  { url = "https://www.openapis.org" },
+  { url = "https://json-schema.org" },
+  { url = "https://graphql.org" },
+  { url = "https://spec.graphql.org" },
+  { url = "https://grpc.io" },
+  { url = "https://protobuf.dev" },
+  { url = "https://www.unicode.org" },
+  { url = "https://yaml.org" },
+  { url = "https://toml.io" },
+  { url = "https://semver.org" },
+  { url = "https://www.conventionalcommits.org" },
+  { url = "https://keepachangelog.com" },
+  { url = "https://spdx.org" },
+]
+
+# ---------------------------------------------------------------------------
+# dev::infra
+# ---------------------------------------------------------------------------
+
+[dev.infra.containers]
+description = "Containers, Kubernetes and image registries"
+urls = [
+  { url = "https://docs.docker.com" },
+  { url = "https://hub.docker.com" },
+  { url = "https://registry-1.docker.io" },
+  { url = "https://auth.docker.io" },
+  { url = "https://production.cloudflare.docker.com" },
+  { url = "https://podman.io" },
+  { url = "https://kubernetes.io" },
+  { url = "https://helm.sh" },
+  { url = "https://artifacthub.io" },
+  { url = "https://quay.io" },
+]
+
+[dev.infra.iac]
+description = "Infrastructure as code"
+urls = [
+  { url = "https://developer.hashicorp.com" },
+  { url = "https://registry.terraform.io" },
+  { url = "https://opentofu.org" },
+  { url = "https://docs.ansible.com" },
+  { url = "https://www.pulumi.com/docs/" },
+]
+
+[dev.infra.ci]
+description = "Version control and CI/CD"
+urls = [
+  { url = "https://git-scm.com" },
+  { url = "https://docs.github.com" },
+  { url = "https://docs.gitlab.com" },
+  { url = "https://www.jenkins.io" },
+]
+
+[dev.infra.cloud]
+description = "Cloud provider documentation (US and EU providers)"
+urls = [
+  { url = "https://docs.aws.amazon.com" },
+  { url = "https://cloud.google.com/docs/" },
+  { url = "https://learn.microsoft.com/en-us/azure/" },
+  { url = "https://help.ovhcloud.com" },
+  { url = "https://www.scaleway.com/en/docs/" },
+]
+
+# ---------------------------------------------------------------------------
+# dev::databases, dev::observability, dev::qa, dev::learning
+# ---------------------------------------------------------------------------
+
+[dev.databases.sql]
+description = "Relational and analytical databases"
+urls = [
+  { url = "https://www.postgresql.org" },
+  { url = "https://www.sqlite.org" },
+  { url = "https://sqlite.org" },
+  { url = "https://dev.mysql.com/doc/" },
+  { url = "https://duckdb.org" },
+  { url = "https://clickhouse.com/docs/" },
+]
+
+[dev.databases.nosql]
+description = "Key-value, document and wide-column stores"
+urls = [
+  { url = "https://redis.io" },
+  { url = "https://valkey.io" },
+  { url = "https://www.mongodb.com/docs/" },
+  { url = "https://cassandra.apache.org" },
+]
+
+[dev.databases.messaging]
+description = "Message brokers and event streaming"
+urls = [
+  { url = "https://kafka.apache.org" },
+  { url = "https://docs.confluent.io" },
+  { url = "https://www.rabbitmq.com" },
+  { url = "https://docs.nats.io" },
+  { url = "https://pulsar.apache.org" },
+]
+
+[dev.observability]
+description = "Tracing, metrics, logs and error tracking"
+urls = [
+  { url = "https://opentelemetry.io" },
+  { url = "https://prometheus.io" },
+  { url = "https://grafana.com/docs/grafana/" },
+  { url = "https://grafana.com/docs/loki/" },
+  { url = "https://www.jaegertracing.io" },
+  { url = "https://docs.sentry.io" },
+]
+
+[dev.qa]
+description = "Developer Q&A sites"
+urls = [
+  { url = "https://stackoverflow.com" },
+  { url = "https://softwareengineering.stackexchange.com" },
+  { url = "https://unix.stackexchange.com" },
+  { url = "https://serverfault.com" },
+]
+
+[dev.learning]
+description = "Language-agnostic learning resources"
+urls = [
+  { url = "https://roadmap.sh" },
+  { url = "https://exercism.org" },
+]

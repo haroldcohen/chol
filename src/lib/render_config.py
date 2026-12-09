@@ -26,7 +26,8 @@ __GIT_EMAIL__, __REPO_URL__ and __REPO_SLUG__ placeholders (single-quoted in .sh
 files). With provider "github", the GitHub network rules are generated.
 Tools named in [project.tools] come from TOOLS_TOML (the catalog); their images
 are pinned by digest with `docker buildx imagetools inspect`.
-Topics named in [smart.safe-websearch] come from lib/registers/safe-websearch.toml:
+Topics named in [smart.safe-websearch] come from the register
+lib/smart_registers/safe_websearch/topics/ (one file per top-level topic):
 each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
 denied by a host or HTTP deny rule, is rejected.
 Requires Python 3.11+ (tomllib). Standard library only.
@@ -102,7 +103,7 @@ REGISTER_URL = re.compile(r"https://(?P<host>[A-Za-z0-9.-]+)(?P<path>/[^?#]*)?")
 REGISTER_TOPIC_KEYS = ("description", "urls")
 REGISTER_SITE_KEYS = ("url", "aliases")
 SMART_METHODS = ("GET", "HEAD")
-SAFE_WEBSEARCH_REGISTER = Path(__file__).resolve().parent / "registers" / "safe-websearch.toml"
+SAFE_WEBSEARCH_TOPICS = Path(__file__).resolve().parent / "smart_registers" / "safe_websearch" / "topics"
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
 
@@ -1142,8 +1143,26 @@ def register_node(table: Table, topic: tuple[str, ...], context: Context) -> tup
 
 
 def parse_register(source: str, document: Table) -> tuple[Register, Problems]:
-    """The sites of the register, and its problems."""
+    """The sites of a register document, and its problems."""
     return register_node(document, (), Context(source, ""))
+
+
+def parse_topic_file(source: str, topic: str, document: Table) -> tuple[Register, Problems]:
+    """A register file: holds the one top-level topic its file name gives."""
+    others = tuple(key for key in document if key != topic)
+    misplaced = flatten(
+        Context(source, key).problem(f"a register file holds only its own topic {topic!r}: move {key!r} to {key}.toml")
+        for key in others
+    )
+    missing = Context(source, "").problem(f"no [{topic}] topic in its file") if topic not in document else ()
+    sites, problems = parse_register(source, {key: value for key, value in document.items() if key == topic})
+    return sites, misplaced + missing + (problems if topic in document else ())
+
+
+def combine_registers(parts: Iterable[tuple[Register, Problems]]) -> tuple[Register, Problems]:
+    """The sites and problems of several register files."""
+    collected = tuple(parts)
+    return flatten(sites for sites, _ in collected), flatten(problems for _, problems in collected)
 
 
 def selected_sites(register: Register, topic: str) -> Register:
@@ -1188,7 +1207,7 @@ def with_smart(register: Register, parsed: Parsed) -> Parsed:
     """Add the GET/HEAD rules of the selected register topics; unknown topics and conflicts fail."""
     topics = parsed.config.websearch_topics
     unknown = flatten(
-        Context("merged config", "smart.safe-websearch.topics").problem(f"unknown topic {topic!r} (see lib/registers/safe-websearch.toml)")
+        Context("merged config", "smart.safe-websearch.topics").problem(f"unknown topic {topic!r} (see lib/smart_registers/safe_websearch/topics/)")
         for topic in topics
         if not selected_sites(register, topic)
     )
@@ -1474,6 +1493,14 @@ def read_toml(path: Path) -> Table:
         raise ConfigError(f"cannot read {path}: {error}") from error
 
 
+def read_register(folder: Path) -> tuple[Register, Problems]:
+    """The sites of every register file in a folder (*.toml, the file name is its topic)."""
+    files = sorted(folder.glob("*.toml"))
+    if not files:
+        raise ConfigError(f"no register file in {folder}")
+    return combine_registers(parse_topic_file(str(path), path.stem, read_toml(path)) for path in files)
+
+
 def read_json_table(path: Path) -> Table:
     """Parse a JSON object file, raising ConfigError if it is missing or invalid."""
     try:
@@ -1574,7 +1601,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     if project is None:
         return name_problems_
     catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
-    register, register_problems = parse_register(str(SAFE_WEBSEARCH_REGISTER), read_toml(SAFE_WEBSEARCH_REGISTER))
+    register, register_problems = read_register(SAFE_WEBSEARCH_TOPICS)
     files = outputs_for(output, project)
     settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
     kit, create = read_text(files.kit), read_text(files.create_script)

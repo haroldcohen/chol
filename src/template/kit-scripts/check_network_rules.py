@@ -12,9 +12,9 @@ The same checks run on two inputs:
         Sandbox config files (make-sandbox.sh, before generating). Reads
         [policy.network.*], [tools.*.network] and [project.vcs] url.
         Requires Python 3.11+ (tomllib).
-    python3 -I check_network_rules.py register FILE.toml
-        A register of sites (make-sandbox.sh, before generating): every url and
-        alias of every topic. Requires Python 3.11+ (tomllib).
+    python3 -I check_network_rules.py register FILE.toml [FILE.toml ...]
+        Register files of sites (make-sandbox.sh, before generating): every url
+        and alias of every topic. Requires Python 3.11+ (tomllib).
     python3 -I check_network_rules.py policy scripts/sbx-policy.sh
         A rendered policy script: the rule arrays it applies (sbx-policy.sh
         before adding rules, sbx-create.sh, agent.sh before starting).
@@ -491,7 +491,7 @@ def report(parsed: Parsed, what: str) -> int:
     return 0
 
 
-USAGE = "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml | policy SBX_POLICY_SH"
+USAGE = "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml [FILE.toml ...] | policy SBX_POLICY_SH"
 
 
 def main(argv: Sequence[str]) -> int:
@@ -499,8 +499,9 @@ def main(argv: Sequence[str]) -> int:
     command, *arguments = argv[1:] or ("",)
     if command == "config" and arguments:
         return report(combine(read_config(Path(argument)) for argument in arguments), ", ".join(arguments))
-    if command == "register" and len(arguments) == 1:
-        return report(read_config(Path(arguments[0]), register_values), arguments[0])
+    if command == "register" and arguments:
+        parsed = combine(read_config(Path(argument), register_values) for argument in arguments)
+        return report(parsed, ", ".join(arguments))
     if command == "policy" and len(arguments) == 1:
         return report(read_policy(Path(arguments[0])), arguments[0])
     print(USAGE, file=sys.stderr)
