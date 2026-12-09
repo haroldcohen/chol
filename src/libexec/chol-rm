@@ -38,5 +38,6 @@ sbx cp "${CHOL_SANDBOX}:${TMP_IN_SANDBOX}" "$backup" || chol_die "could not copy
 chmod 600 "$backup"
 echo "   saved ${backup}"
 
-echo "== Removing sandbox '${CHOL_SANDBOX}'"
+echo "== Stopping and removing sandbox '${CHOL_SANDBOX}'"
+sbx stop "$CHOL_SANDBOX" || chol_die "could not stop the sandbox: not removed (backup kept)."
 sbx rm "$CHOL_SANDBOX"

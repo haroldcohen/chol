@@ -93,7 +93,8 @@ cleanup() {
   if [[ "$CREATED" == 1 && "$DONE" == 0 ]]; then
     # sbx rm also deletes the sandbox's scoped secrets (asks for confirmation)
     echo "Setup failed: removing sandbox '${SANDBOX}'." >&2
-    sbx rm "$SANDBOX" || echo "Not removed: run 'sbx rm ${SANDBOX}' before retrying." >&2
+    sbx stop "$SANDBOX" || true   # sbx rm refuses a running sandbox
+    sbx rm "$SANDBOX" || echo "Not removed: run 'sbx stop ${SANDBOX}' then 'sbx rm ${SANDBOX}' before retrying." >&2
   fi
 }
 trap cleanup EXIT
