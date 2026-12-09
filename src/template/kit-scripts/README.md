@@ -102,4 +102,8 @@ python3 -I scripts/check_network_rules.py policy scripts/sbx-policy.sh   # check
 `sbx-policy.sh`, `sbx-create.sh` and `agent.sh` run that check themselves and stop
 if a host, IP range or path looks unsafe (homoglyph, injection, obfuscated IP...).
 
+`sbx-create.sh` and `agent.sh` also print, in red, the `[smart.networks]` groups the
+sandbox config does not deny (tunnels, request catchers, cloud metadata...), listed in
+`scripts/smart-warnings.sh`. To deny them, change the config and render the kit again.
+
 Rules added with `sbx policy` apply immediately.

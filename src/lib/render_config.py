@@ -119,6 +119,7 @@ NETWORK_GROUP_KEYS = ("description", "hosts", "ips")
 NETWORK_DECISIONS = ("deny",)
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
+NETWORKS_WARNING_MARKER = "  # @SMART:NETWORKS@"
 
 MARKERS: Mapping[str, str] = {
     "ALLOW_HOSTS": "  # @POLICY:ALLOW_HOSTS@",
@@ -1626,6 +1627,11 @@ def replace_marker(text: str, marker: str, block: str) -> str:
     return "\n".join(chain.from_iterable(((block,) if block else ()) if line == marker else (line,) for line in lines))
 
 
+def networks_warning_block(groups: tuple[NetworkGroup, ...]) -> str:
+    """The NETWORKS_NOT_DENIED entries of smart-warnings.sh, 'key|description' each."""
+    return "\n".join(f"  {bash_quoted(f'{group.name}|{group.description}')}" for group in groups)
+
+
 def single_marker_problems(text: str, marker: str, where: str) -> Problems:
     """A problem unless marker appears exactly once as a line of text."""
     if text.split("\n").count(marker) == 1:
@@ -1706,19 +1712,6 @@ def read_network_groups(folder: Path) -> tuple[tuple[NetworkGroup, ...], Problem
         raise ConfigError(f"no networks register file in {folder}")
     parts = tuple(parse_network_group_file(str(path), path.stem, read_toml(path)) for path in files)
     return flatten(groups for groups, _ in parts), flatten(problems for _, problems in parts)
-
-
-def warn_networks_not_denied(groups: tuple[NetworkGroup, ...]) -> None:
-    """Print, in red on a terminal, the smart.networks keys left reachable."""
-    if not groups:
-        return
-    red, reset = ("\033[1;31m", "\033[0m") if sys.stderr.isatty() else ("", "")
-    lines = (
-        "WARNING: smart.networks: these hosts and IP ranges are NOT denied:",
-        *(f"  - {group.name}: {group.description}" for group in groups),
-        f'Deny them in [smart.networks], e.g. {groups[0].name} = "deny".',
-    )
-    print(red + "\n".join(lines) + reset, file=sys.stderr)
 
 
 def read_json_table(path: Path) -> Table:
@@ -1804,6 +1797,7 @@ class Outputs:
     claude_settings: Path
     kit: Path
     create_script: Path
+    smart_warnings: Path
 
 
 def outputs_for(output: Path, project: str) -> Outputs:
@@ -1813,6 +1807,7 @@ def outputs_for(output: Path, project: str) -> Outputs:
         claude_settings=output / ".claude" / "settings.json",
         kit=output / ".sbx" / project / f"{project}.yaml",
         create_script=output / "scripts" / "sbx-create.sh",
+        smart_warnings=output / "scripts" / "smart-warnings.sh",
     )
 
 
@@ -1828,6 +1823,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     files = outputs_for(output, project)
     settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
     kit, create = read_text(files.kit), read_text(files.create_script)
+    warnings = read_text(files.smart_warnings)
     raw_config = read_toml(config)
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
@@ -1844,6 +1840,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
         + marker_problems(script)
         + single_marker_problems(kit, KIT_BUILD_MARKER, str(files.kit))
         + single_marker_problems(create, TOOLS_INSTALL_MARKER, str(files.create_script))
+        + single_marker_problems(warnings, NETWORKS_WARNING_MARKER, str(files.smart_warnings))
     )
     if problems:
         return problems
@@ -1855,10 +1852,13 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     files.create_script.write_text(
         replace_marker(create, TOOLS_INSTALL_MARKER, tools_install_block(tools)), encoding="utf-8"
     )
+    files.smart_warnings.write_text(
+        replace_marker(warnings, NETWORKS_WARNING_MARKER, networks_warning_block(networks_not_denied(groups, parsed.config))),
+        encoding="utf-8",
+    )
     values = placeholder_values(parsed.config.project)
     for path in placeholder_files(output):
         path.write_text(render_placeholders(read_text(path), values, quoting_for(path)), encoding="utf-8")
-    warn_networks_not_denied(networks_not_denied(groups, parsed.config))
     return ()
 
 

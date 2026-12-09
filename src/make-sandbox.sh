@@ -95,7 +95,7 @@ python3 -I "$OUT/scripts/check_network_rules.py" policy "$OUT/scripts/sbx-policy
   || { rm -rf "$OUT"; die "unsafe rendered network rules: output removed."; }
 
 # --- Nothing left unrendered -------------------------------------------------
-if grep -rn '__PROJECT__\|@POLICY:\|@KIT:\|@TOOLS:\|__VCS_PROVIDER__\|__GIT_NAME__\|__GIT_EMAIL__\|__REPO_URL__\|__REPO_SLUG__' "$OUT"; then
+if grep -rn '__PROJECT__\|@POLICY:\|@KIT:\|@TOOLS:\|@SMART:\|__VCS_PROVIDER__\|__GIT_NAME__\|__GIT_EMAIL__\|__REPO_URL__\|__REPO_SLUG__' "$OUT"; then
   rm -rf "$OUT"
   die "placeholders left unrendered (listed above): output removed."
 fi
@@ -108,3 +108,8 @@ echo "Copy its contents into the root of the '${PROJECT}' repo (hidden files inc
 echo "  cp -R \"${OUT}/.\" /path/to/${PROJECT}/"
 echo "If the repo already has a .gitignore, merge it instead of overwriting."
 echo "Then follow scripts/README.md."
+
+# Protections left off by the config, last so they are not missed
+# shellcheck source=/dev/null
+source "$OUT/scripts/smart-warnings.sh"
+smart_warnings
