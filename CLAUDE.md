@@ -47,6 +47,7 @@ Always run Python with `-I`, as the scripts do.
 3. `render_config.py render` merges three inputs: the base (`src/lib/policy.base.toml` plus `src/template/.claude/settings.json`), the tool catalog (`src/lib/tools.toml`) and the project config. It then rewrites the marked sections of the output: `# @POLICY:...@` in `scripts/sbx-policy.sh`, `# @KIT:BUILD@` in the kit YAML, `# @TOOLS:INSTALL@` in `scripts/sbx-create.sh`, `.claude/settings.json`, and the `__VCS_PROVIDER__`, `__GIT_NAME__`, `__GIT_EMAIL__`, `__REPO_URL__` and `__REPO_SLUG__` placeholders.
 4. Copy the rendered settings to `.sbx/<project>/claude-settings.required.json`, the reference that `check_claude_settings.py` checks against.
 5. Fail, and delete the output, if any placeholder or marker is left.
+6. Copy the config, as is, to `.sbx/<project>/config.toml`.
 
 **Network value checks** (`src/template/kit-scripts/check_network_rules.py`): one standard-library script (Python 3.10+; `config` mode needs 3.11+), shipped in every kit and used by the generator itself. It looks for injection and spoofing in hosts, IP ranges, URLs and HTTP paths (homoglyphs, invisible characters, shell metacharacters, IP obfuscation, traversal, multiple encodings). It runs in `make-sandbox.sh` (on the TOML inputs before generating, then on the rendered `sbx-policy.sh`), in `sbx-policy.sh` (before adding any rule), in `sbx-create.sh` (before creating) and in `agent.sh` (before starting). Other scripts can import it and call `check_values()`.
 

@@ -100,6 +100,10 @@ if grep -rn '__PROJECT__\|@POLICY:\|@KIT:\|@TOOLS:\|@SMART:\|__VCS_PROVIDER__\|_
   die "placeholders left unrendered (listed above): output removed."
 fi
 
+# The config this kit was generated from, as is (after the placeholder check,
+# which must not read it: its comments may mention placeholders)
+cp "$CONFIG" "$OUT/.sbx/${PROJECT}/config.toml"
+
 echo
 echo "Generated ${OUT}:"
 (cd "$OUT" && find . -type f | sort | sed 's#^\./#  #')

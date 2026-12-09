@@ -29,6 +29,8 @@ on the host. The sandbox is named `__PROJECT__`. Run the steps below in order.
 - Optional: sandbox environment variables in `.sbx/__PROJECT__/env`
   (`KEY=value` per line, no secrets). Read at creation: recreate the sandbox
   after changing it.
+- `.sbx/__PROJECT__/config.toml` is the config this kit was generated from: change
+  it and render the kit again (`make-sandbox.sh --config`) to change the sandbox.
 - Needs `python3` 3.10 or later on the host (settings and network rule checks).
 
 ## 1. Host settings (once per machine)
