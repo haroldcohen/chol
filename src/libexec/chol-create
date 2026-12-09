@@ -38,6 +38,13 @@ KIT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chol/kits/${CHOL_PROJECT}"
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
 
 # --- Preconditions --------------------------------------------------------
+# The project folder is mounted read-write: never the whole machine or the home folder
+# (a dotfiles repo at ~ would otherwise make it the project of any folder below it).
+home_dir="$(cd "$HOME" 2>/dev/null && pwd -P || echo "$HOME")"
+[[ "$PROJECT_DIR" != "/" ]] || chol_die "the project folder is /: refusing to mount the whole machine."
+[[ "$PROJECT_DIR" != "$home_dir" ]] || chol_die "the project folder is your home folder (${PROJECT_DIR}): refusing to mount it. Run chol create in the project's own folder, with its own .git."
+echo "Project folder (mounted read-write): ${PROJECT_DIR}"
+
 if [[ "$VCS_PROVIDER" == "github" ]]; then
   [[ -f "${PROJECT_DIR}/.git/config" ]] || chol_die "${PROJECT_DIR} is not a git repository."
 

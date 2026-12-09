@@ -50,7 +50,8 @@ settings): config changes are yours to make, on the host.
 Every command finds the project from the current folder (the closest folder holding
 `.git`) and reads `chol.toml` there; `--config FILE` uses another file. `create`, `run`,
 `plan` and `apply` refuse a config outside the project: it is shared with the team and
-protected from the agent only there.
+protected from the agent only there. `create` prints the project folder it mounts
+read-write, and refuses `/` and your home folder.
 
 ## 1. Host settings (once per machine)
 
