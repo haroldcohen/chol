@@ -97,6 +97,8 @@ sbx policy log __PROJECT__                # what was allowed or blocked
 sbx exec __PROJECT__ -- bash              # shell inside the sandbox
 sbx stop __PROJECT__                      # pause, keeps login and state
 ./scripts/sbx-policy.sh                   # reapply network rules
+./scripts/sbx-plan.sh                     # compare the live network rules with the kit's
+./scripts/sbx-apply.sh                    # make them match, without recreating (asks first)
 ./scripts/verify-boundary.sh              # recheck the boundary
 python3 -I scripts/check_network_rules.py policy scripts/sbx-policy.sh   # check the network rules
 ```
@@ -107,5 +109,11 @@ if a host, IP range or path looks unsafe (homoglyph, injection, obfuscated IP...
 `sbx-create.sh` and `agent.sh` also print, in red, the `[smart.networks]` groups the
 sandbox config does not deny (tunnels, request catchers, cloud metadata...), listed in
 `scripts/smart-warnings.sh`. To deny them, change the config and render the kit again.
+
+`sbx-plan.sh` reads the live rules (`sbx policy ls --json`) and lists what
+`sbx-apply.sh` would add (+) and remove (-). Only this sandbox's own local rules are
+managed: global, org and kit rules are listed, never changed. A rule added by hand
+that is not in the kit is removed by `sbx-apply.sh`. After rendering the kit again,
+copy it in and run `sbx-apply.sh` to apply the new network rules: no recreate needed.
 
 Rules added with `sbx policy` apply immediately.
