@@ -1,0 +1,22 @@
+# Bundle: python-backend
+# Selected with [smart.safe-websearch] bundles = ["python-backend"]
+# Bundles reference topics only, never URLs.
+
+[bundles.python-backend]
+description = "Python backend services: frameworks, DB, testing, architecture, containers"
+includes = [
+  "dev::python::core",
+  "dev::python::packages",
+  "dev::python::tooling",
+  "dev::python::frameworks",
+  "dev::python::libs",
+  "dev::python::testing",
+  "dev::python::learning",
+  "dev::architecture",
+  "dev::testing",
+  "dev::specs",
+  "dev::databases",
+  "dev::infra::containers",
+  "dev::observability",
+  "dev::qa",
+]

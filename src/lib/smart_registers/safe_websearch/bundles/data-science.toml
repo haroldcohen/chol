@@ -1,0 +1,15 @@
+# Bundle: data-science
+# Selected with [smart.safe-websearch] bundles = ["data-science"]
+# Bundles reference topics only, never URLs.
+
+[bundles.data-science]
+description = "Python data science: scientific stack, notebooks, analytical databases"
+includes = [
+  "dev::python::core",
+  "dev::python::packages",
+  "dev::python::tooling",
+  "dev::python::scientific",
+  "dev::python::learning",
+  "dev::databases::sql",
+  "dev::qa",
+]

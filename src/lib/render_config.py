@@ -29,7 +29,9 @@ are pinned by digest with `docker buildx imagetools inspect`.
 Topics named in [smart.safe-websearch] come from the register
 lib/smart_registers/safe_websearch/topics/ (one file per top-level topic):
 each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
-denied by a host or HTTP deny rule, is rejected.
+denied by a host or HTTP deny rule, is rejected. Bundles named there come from
+lib/smart_registers/safe_websearch/bundles/ (one file per bundle) and stand for
+the topics they include.
 Requires Python 3.11+ (tomllib). Standard library only.
 """
 
@@ -103,7 +105,10 @@ REGISTER_URL = re.compile(r"https://(?P<host>[A-Za-z0-9.-]+)(?P<path>/[^?#]*)?")
 REGISTER_TOPIC_KEYS = ("description", "urls")
 REGISTER_SITE_KEYS = ("url", "aliases")
 SMART_METHODS = ("GET", "HEAD")
-SAFE_WEBSEARCH_TOPICS = Path(__file__).resolve().parent / "smart_registers" / "safe_websearch" / "topics"
+BUNDLE_KEYS = ("description", "includes")
+SAFE_WEBSEARCH = Path(__file__).resolve().parent / "smart_registers" / "safe_websearch"
+SAFE_WEBSEARCH_TOPICS = SAFE_WEBSEARCH / "topics"
+SAFE_WEBSEARCH_BUNDLES = SAFE_WEBSEARCH / "bundles"
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
 
@@ -239,6 +244,7 @@ class SandboxConfig:
     project: ProjectSettings = ProjectSettings()
     tools: tuple[str, ...] = ()
     websearch_topics: tuple[str, ...] = ()
+    websearch_bundles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +258,22 @@ class Site:
 
 
 Register: TypeAlias = tuple[Site, ...]
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """A named set of register topics."""
+
+    name: str
+    includes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Websearch:
+    """The safe-websearch register: its sites, and its bundles of topics."""
+
+    sites: Register = ()
+    bundles: tuple[Bundle, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -303,6 +325,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         project=merge_project(first.config.project, second.config.project),
         tools=unique(chain(first.config.tools, second.config.tools)),
         websearch_topics=unique(chain(first.config.websearch_topics, second.config.websearch_topics)),
+        websearch_bundles=unique(chain(first.config.websearch_bundles, second.config.websearch_bundles)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -678,21 +701,37 @@ def topic_problems(value: Any, context: Context) -> Problems:
     return context.problem(f"invalid topic {value!r}: names of lowercase letters, digits and '-', joined by '::'")
 
 
+def bundle_name_problems(value: Any, context: Context) -> Problems:
+    """A bundle name: lowercase letters, digits and '-'."""
+    if isinstance(value, str) and TOPIC_NAME.fullmatch(value):
+        return ()
+    return context.problem(f"invalid bundle {value!r}: lowercase letters, digits and '-'")
+
+
+def checked_names(
+    table: Table, key: str, problems_of: Callable[[Any, Context], Problems], context: Context
+) -> tuple[tuple[str, ...], Problems]:
+    """The valid names of a list, and the problems of the list and of its values."""
+    values, list_problems = child_list(table, key, context)
+    value_problems_ = tuple(problems_of(v, context.at(key).at(i)) for i, v in enumerate(values))
+    valid = tuple(v for v, problems in zip(values, value_problems_) if not problems)
+    return valid, list_problems + flatten(value_problems_)
+
+
 def parse_smart(smart: Table, context: Context) -> Parsed:
-    """[smart]: safe-websearch.topics (checked against the register later)."""
+    """[smart]: safe-websearch.topics and .bundles (checked against the register later)."""
     websearch, websearch_problems = child_table(smart, "safe-websearch", context)
     websearch_ctx = context.at("safe-websearch")
-    topics, list_problems = child_list(websearch, "topics", websearch_ctx)
-    value_problems_ = flatten(topic_problems(v, websearch_ctx.at("topics").at(i)) for i, v in enumerate(topics))
-    valid = tuple(v for i, v in enumerate(topics) if not topic_problems(v, websearch_ctx.at("topics").at(i)))
+    topics, topic_list_problems = checked_names(websearch, "topics", topic_problems, websearch_ctx)
+    bundles, bundle_list_problems = checked_names(websearch, "bundles", bundle_name_problems, websearch_ctx)
     problems = (
         unknown_keys(smart, ("safe-websearch",), context)
         + websearch_problems
-        + unknown_keys(websearch, ("topics",), websearch_ctx)
-        + list_problems
-        + value_problems_
+        + unknown_keys(websearch, ("topics", "bundles"), websearch_ctx)
+        + topic_list_problems
+        + bundle_list_problems
     )
-    return Parsed(SandboxConfig(websearch_topics=valid), problems)
+    return Parsed(SandboxConfig(websearch_topics=topics, websearch_bundles=bundles), problems)
 
 
 def identity_without_vcs(vcs: Table, claude: Table, context: Context) -> Problems:
@@ -1165,6 +1204,41 @@ def combine_registers(parts: Iterable[tuple[Register, Problems]]) -> tuple[Regis
     return flatten(sites for sites, _ in collected), flatten(problems for _, problems in collected)
 
 
+def include_problems(sites: Register, value: Any, context: Context) -> Problems:
+    """A bundle include: a valid topic name, known to the register."""
+    return topic_problems(value, context) or (
+        context.problem(f"unknown topic {value!r}") if not selected_sites(sites, value) else ()
+    )
+
+
+def parse_bundle_file(source: str, name: str, document: Table, sites: Register) -> tuple[tuple[Bundle, ...], Problems]:
+    """A bundle file: holds [bundles.<its file name>], with a description and the topics it includes."""
+    context = Context(source, "")
+    bundles, bundles_problems = child_table(document, "bundles", context)
+    bundles_ctx = context.at("bundles")
+    table, table_problems = child_table(bundles, name, bundles_ctx)
+    table_ctx = bundles_ctx.at(name)
+    includes, include_list_problems = checked_names(table, "includes", partial(include_problems, sites), table_ctx)
+    description = table.get("description")
+    problems = (
+        bundle_name_problems(name, context)
+        + unknown_keys(document, ("bundles",), context)
+        + bundles_problems
+        + flatten(
+            bundles_ctx.at(key).problem(f"a bundle file holds only its own bundle {name!r}: move {key!r} to {key}.toml")
+            for key in bundles
+            if key != name
+        )
+        + (bundles_ctx.problem(f"no [bundles.{name}] in its file") if name not in bundles and not bundles_problems else ())
+        + table_problems
+        + unknown_keys(table, BUNDLE_KEYS, table_ctx)
+        + (table_ctx.at("description").problem("must be a string") if description is not None and not isinstance(description, str) else ())
+        + (table_ctx.at("includes").problem("a bundle needs at least one topic") if name in bundles and not table.get("includes") and not include_list_problems else ())
+        + include_list_problems
+    )
+    return ((Bundle(name, includes),) if not problems else ()), problems
+
+
 def selected_sites(register: Register, topic: str) -> Register:
     """The sites of a topic and of all its subtopics."""
     path = tuple(topic.split(TOPIC_SEPARATOR))
@@ -1203,14 +1277,23 @@ def without_covered_paths(rules: Iterable[HttpRule]) -> tuple[HttpRule, ...]:
     return tuple(rule for rule in collected if rule.path is None or (rule.host, rule.method) not in whole)
 
 
-def with_smart(register: Register, parsed: Parsed) -> Parsed:
-    """Add the GET/HEAD rules of the selected register topics; unknown topics and conflicts fail."""
-    topics = parsed.config.websearch_topics
+def with_smart(websearch: Websearch, parsed: Parsed) -> Parsed:
+    """Add the GET/HEAD rules of the selected topics and bundles; unknown ones and conflicts fail."""
+    register = websearch.sites
+    known_bundles = {bundle.name: bundle for bundle in websearch.bundles}
+    selected = parsed.config.websearch_bundles
+    unknown_bundles = flatten(
+        Context("merged config", "smart.safe-websearch.bundles").problem(f"unknown bundle {name!r} (see lib/smart_registers/safe_websearch/bundles/)")
+        for name in selected
+        if name not in known_bundles
+    )
     unknown = flatten(
         Context("merged config", "smart.safe-websearch.topics").problem(f"unknown topic {topic!r} (see lib/smart_registers/safe_websearch/topics/)")
-        for topic in topics
+        for topic in parsed.config.websearch_topics
         if not selected_sites(register, topic)
-    )
+    ) + unknown_bundles
+    bundle_topics = flatten(known_bundles[name].includes for name in selected if name in known_bundles)
+    topics = unique(chain(parsed.config.websearch_topics, bundle_topics))
     sites = unique(flatten(selected_sites(register, topic) for topic in topics))
     conflicts = flatten(site_conflicts(site, parsed.config.network) for site in sites)
     allowed = flatten(site_rules(site) for site in sites if not site_conflicts(site, parsed.config.network))
@@ -1501,6 +1584,12 @@ def read_register(folder: Path) -> tuple[Register, Problems]:
     return combine_registers(parse_topic_file(str(path), path.stem, read_toml(path)) for path in files)
 
 
+def read_bundles(folder: Path, sites: Register) -> tuple[tuple[Bundle, ...], Problems]:
+    """The bundles of every bundle file in a folder (*.toml, the file name is the bundle); none if no folder."""
+    parts = tuple(parse_bundle_file(str(path), path.stem, read_toml(path), sites) for path in sorted(folder.glob("*.toml")))
+    return flatten(bundles for bundles, _ in parts), flatten(problems for _, problems in parts)
+
+
 def read_json_table(path: Path) -> Table:
     """Parse a JSON object file, raising ConfigError if it is missing or invalid."""
     try:
@@ -1532,7 +1621,7 @@ def parse_named_document(named: tuple[str, Table]) -> Parsed:
 
 
 def load_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, register: Register
+    base: Path, config: Path, variables: Mapping[str, str], claude_settings: Table, catalog: Catalog, websearch: Websearch
 ) -> Parsed:
     """Base Claude permissions + base TOML + config + tool and smart rules, merged and checked."""
     base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
@@ -1543,7 +1632,7 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
         combine,
         partial(with_tools, catalog),
         with_vcs,
-        partial(with_smart, register),
+        partial(with_smart, websearch),
         checked,
     )
     return build((base, config))
@@ -1602,6 +1691,7 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
         return name_problems_
     catalog, catalog_problems = parse_catalog(str(tools_catalog), read_toml(tools_catalog))
     register, register_problems = read_register(SAFE_WEBSEARCH_TOPICS)
+    bundles, bundle_problems = read_bundles(SAFE_WEBSEARCH_BUNDLES, register)
     files = outputs_for(output, project)
     settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
     kit, create = read_text(files.kit), read_text(files.create_script)
@@ -1609,10 +1699,11 @@ def render_output(base: Path, tools_catalog: Path, config: Path, output: Path) -
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
-    parsed = load_config(base, config, variables, settings, catalog, register)
+    parsed = load_config(base, config, variables, settings, catalog, Websearch(register, bundles))
     problems = (
         catalog_problems
         + register_problems
+        + bundle_problems
         + variable_problems
         + parsed.problems
         + marker_problems(script)
