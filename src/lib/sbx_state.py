@@ -32,6 +32,9 @@ from typing import Any
 
 ALL_PATHS = "/**"
 HTTPS_PORT = ":443"
+ANY_METHOD = "ANY"
+# sbx stores an HTTP rule added with `--method ANY` without "methods", with this action
+ANY_METHOD_ACTION = "http:request:*"
 
 
 # --- Types --------------------------------------------------------------------
@@ -142,13 +145,21 @@ def is_managed(rule: Mapping[str, Any], sandbox: str) -> bool:
     )
 
 
+def live_methods(rule: Mapping[str, Any]) -> tuple[str, ...]:
+    """The methods of a live HTTP rule: its "methods", or ANY for an all-methods rule (none if neither)."""
+    methods = tuple(str(method) for method in rule.get("methods") or ())
+    if methods:
+        return methods
+    return (ANY_METHOD,) if ANY_METHOD_ACTION in (rule.get("actions") or ()) else ()
+
+
 def live_rule(rule: Mapping[str, Any]) -> LiveRule:
     """The normalized rules of one live sbx rule."""
     decision = str(rule.get("decision", "")).lower()
     if rule.get("resource_type") == "http":
         rules = frozenset(
-            http_rule(decision, str(target.get("host", "")), str(method), str(target.get("path") or ""))
-            for method in rule.get("methods") or ()
+            http_rule(decision, str(target.get("host", "")), method, str(target.get("path") or ""))
+            for method in live_methods(rule)
             for target in rule.get("http_targets") or ()
         )
     else:
