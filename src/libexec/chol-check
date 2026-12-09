@@ -2,7 +2,7 @@
 # chol check: run the checkers.
 #   chol check network config FILE.toml [FILE.toml ...]   sandbox config files
 #   chol check network register FILE.toml [FILE.toml ...] register files
-#   chol check network policy SBX_POLICY_SH               a rendered policy script
+#   chol check network rules RULES_FILE                   a rules file (query network-rules)
 #   chol check settings [--config FILE]                   the project's Claude settings
 # Exit code: 0 no problem, 1 problems found, 2 usage error.
 set -euo pipefail
@@ -22,7 +22,7 @@ case "$kind" in
   network)
     [[ $# -ge 2 ]] || usage
     case "$1" in
-      config | register | policy) ;;
+      config | register | rules) ;;
       *) usage ;;
     esac
     exec python3 -I "${CHECKERS}/check_network_rules.py" "$@"

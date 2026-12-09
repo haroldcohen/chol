@@ -1,4 +1,4 @@
-"""Render a sandbox config into the generated package.
+"""Read a chol config: merge it with the base, check it, and print its values.
 
 The config file is required: it names the project ([project] name) and its
 version control ([project.vcs] provider = "github" with a url, or "none"). The base (lib/policy.base.toml, share/claude-settings.json) is merged
@@ -17,17 +17,15 @@ evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
 Usage (called by the chol commands):
 
     python3 -I lib/render_config.py name CONFIG_TOML
-    python3 -I lib/render_config.py render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]
     python3 -I lib/render_config.py query KEY CONFIG_TOML [CONFIG_PATH_IN_PROJECT]
     python3 -I lib/render_config.py kit CONFIG_TOML KIT_DIR [CONFIG_PATH_IN_PROJECT]
 
-`name` prints the validated project name. `render` rewrites, under OUTPUT_DIR,
-scripts/sbx-policy.sh, .claude/settings.json, the kit's build block, the tool
-install steps of scripts/sbx-create.sh and the __VCS_PROVIDER__, __GIT_NAME__,
-__GIT_EMAIL__, __REPO_URL__ and __REPO_SLUG__ placeholders (single-quoted in .sh
-files). With provider "github", the GitHub network rules are generated.
-Tools named in [project.tools] come from TOOLS_TOML (the catalog); their images
-are pinned by digest with `docker buildx imagetools inspect`.
+CONFIG_PATH_IN_PROJECT is the config's path relative to the project root, when
+it lives in the project: the agent is then denied editing it (Edit(./<path>)).
+
+`name` prints the validated project name. The base is lib/policy.base.toml and
+share/claude-settings.json. With provider "github", the GitHub network rules are
+generated. Tools named in [project.tools] come from lib/tools.toml (the catalog).
 Topics named in [smart.safe-websearch] come from the register
 lib/smart_registers/safe_websearch/topics/ (one file per top-level topic):
 each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
@@ -37,9 +35,7 @@ the topics they include.
 [smart.networks] denies groups of hosts and IP ranges by key (tunnels = "deny"),
 from lib/smart_registers/networks/ (one file per key); an unknown key fails, and
 every key left out is reported as a warning.
-`query` (called by the chol commands) runs the same checks as `render`, with the
-base, the catalog and the base Claude settings found next to this script, then
-prints one value list of the merged config, each entry followed by a NUL byte
+`query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
     project              name=, vcs_provider=, repo_url=, repo_slug=, git_name=, git_email=
@@ -52,8 +48,8 @@ prints one value list of the merged config, each entry followed by a NUL byte
     claude-settings      the merged .claude/settings.json (JSON, not NUL-separated)
 
 `kit` (called by chol create) writes the sbx kit into the existing, empty
-KIT_DIR: <project>.yaml with the tool images pinned by digest, and
-<project>-context.md.
+KIT_DIR: <project>.yaml with the tool images pinned by digest (`docker buildx
+imagetools inspect`), and <project>-context.md, from share/kit/.
 
 Requires Python 3.11+ (tomllib). Standard library only.
 """
@@ -140,17 +136,6 @@ NETWORKS_REGISTER = SMART_REGISTERS / "networks"
 NETWORK_GROUP_KEYS = ("description", "hosts", "ips")
 NETWORK_DECISIONS = ("deny",)
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
-TOOLS_INSTALL_MARKER = "# @TOOLS:INSTALL@"
-NETWORKS_WARNING_MARKER = "  # @SMART:NETWORKS@"
-
-MARKERS: Mapping[str, str] = {
-    "ALLOW_HOSTS": "  # @POLICY:ALLOW_HOSTS@",
-    "DENY_HOSTS": "  # @POLICY:DENY_HOSTS@",
-    "HTTP_RULES": "  # @POLICY:HTTP_RULES@",
-}
-MARKER_NAMES: Mapping[str, str] = {line: name for name, line in MARKERS.items()}
-
-
 # --- Functional helpers -------------------------------------------------------
 
 
@@ -230,7 +215,7 @@ class HttpRule:
 
 @dataclass(frozen=True)
 class NetworkPolicy:
-    """Network rules, as rendered into sbx-policy.sh."""
+    """Network rules, as given to sbx."""
 
     allow_hosts: tuple[str, ...] = ()
     deny_hosts: tuple[str, ...] = ()
@@ -1541,55 +1526,12 @@ def checked(parsed: Parsed) -> Parsed:
     return Parsed(parsed.config, parsed.problems + conflicts)
 
 
-# --- Rendering (pure) ---------------------------------------------------------
-
-
-def bash_quoted(value: str) -> str:
-    """Always single-quoted bash string, any embedded quote escaped."""
-    return "'" + value.replace("'", "'\"'\"'") + "'"
+# --- Output values (pure) -----------------------------------------------------
 
 
 def http_rule_entry(rule: HttpRule) -> str:
-    """The "decision|host|METHOD|path" form read by sbx-policy.sh."""
+    """The "decision|host|METHOD|path" form (empty path = all paths)."""
     return f"{rule.decision}|{rule.host}|{rule.method}|{rule.path or ''}"
-
-
-def array_lines(values: Iterable[str]) -> str:
-    """Bash array lines, each value single-quoted."""
-    return "\n".join(f"  {bash_quoted(value)}" for value in values)
-
-
-def rendered_arrays(policy: NetworkPolicy) -> Mapping[str, str]:
-    """Marker name -> lines that replace it."""
-    return {
-        "ALLOW_HOSTS": array_lines(chain(policy.allow_hosts, policy.allow_networks)),
-        "DENY_HOSTS": array_lines(chain(policy.deny_hosts, policy.deny_networks)),
-        "HTTP_RULES": array_lines(map(http_rule_entry, policy.http_rules)),
-    }
-
-
-def marker_problems(script: str) -> Problems:
-    """Each marker must appear exactly once in the policy script."""
-    lines = script.split("\n")
-    return flatten(
-        Context("policy script", name).problem(f"marker {marker.strip()!r} must appear exactly once")
-        for name, marker in MARKERS.items()
-        if lines.count(marker) != 1
-    )
-
-
-def render_line(replacements: Mapping[str, str], line: str) -> tuple[str, ...]:
-    """A marker line becomes its array lines (nothing if empty); other lines stay."""
-    name = MARKER_NAMES.get(line)
-    if name is None:
-        return (line,)
-    return (replacements[name],) if replacements[name] else ()
-
-
-def render_policy_script(script: str, policy: NetworkPolicy) -> str:
-    """The script with every marker line replaced by its array lines."""
-    render = partial(render_line, rendered_arrays(policy))
-    return "\n".join(chain.from_iterable(map(render, script.split("\n"))))
 
 
 def render_claude_settings(settings: Table, claude: ClaudePermissions) -> str:
@@ -1617,41 +1559,10 @@ def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
     return "\n".join(("build: |", "  # syntax=docker/dockerfile:1", *stages, "  FROM scratch", *copies))
 
 
-def install_command(tool: Tool) -> str:
-    """The sbx-create.sh line installing an in-sandbox tool (values single-quoted)."""
-    if tool.uv_tool:
-        return f'sbx exec "$SANDBOX" -- uv tool install {bash_quoted(tool.uv_tool)}'
-    module = bash_quoted(tool.go_install or "")
-    return f"""sbx exec "$SANDBOX" -- sh -c 'GOBIN="$HOME/.local/bin" exec go install "$1"' sh {module}"""
-
-
-def path_check(tool: Tool) -> str:
-    """A warning if an installed command is not on the sandbox's PATH."""
-    command = bash_quoted(tool.command or tool.name)
-    warning = bash_quoted(f"WARNING: {tool.command or tool.name} installed but not on PATH (add ~/.local/bin to PATH)")
-    return f"""sbx exec "$SANDBOX" -- sh -c 'command -v "$1" >/dev/null' sh {command} || echo {warning} >&2"""
-
-
-def tools_install_block(tools: Iterable[Tool]) -> str:
-    """The sbx-create.sh lines installing in-sandbox tools, or "" if there is none."""
-    installed = tuple(tool for tool in tools if tool.uv_tool or tool.go_install)
-    if not installed:
-        return ""
-    names = " ".join(tool.name for tool in installed)
-    return "\n".join(
-        (f'echo "== Installing tools: {names}"', *map(install_command, installed), *map(path_check, installed))
-    )
-
-
 def replace_marker(text: str, marker: str, block: str) -> str:
     """text with the marker line replaced by block (removed if block is empty)."""
     lines = text.split("\n")
     return "\n".join(chain.from_iterable(((block,) if block else ()) if line == marker else (line,) for line in lines))
-
-
-def networks_warning_block(groups: tuple[NetworkGroup, ...]) -> str:
-    """The NETWORKS_NOT_DENIED entries of smart-warnings.sh, 'key|description' each."""
-    return "\n".join(f"  {bash_quoted(f'{group.name}|{group.description}')}" for group in groups)
 
 
 def single_marker_problems(text: str, marker: str, where: str) -> Problems:
@@ -1659,40 +1570,6 @@ def single_marker_problems(text: str, marker: str, where: str) -> Problems:
     if text.split("\n").count(marker) == 1:
         return ()
     return Context(where, marker).problem("marker must appear exactly once")
-
-
-def placeholder_values(project: ProjectSettings) -> Mapping[str, str]:
-    """Placeholder -> value (all present once missing_project_settings passed)."""
-    repository = project.repository or Repository("", "")
-    github = project.vcs_provider == "github"
-    return {
-        "__VCS_PROVIDER__": project.vcs_provider or "none",
-        "__GIT_NAME__": (project.git_name or "") if github else "",
-        "__GIT_EMAIL__": (project.git_email or "") if github else "",
-        "__REPO_URL__": repository.url,
-        "__REPO_SLUG__": repository.slug,
-    }
-
-
-def replace_placeholder(quote: Callable[[str], str], text: str, placeholder: tuple[str, str]) -> str:
-    """text with one placeholder replaced by its (quoted) value."""
-    token, value = placeholder
-    return text.replace(token, quote(value))
-
-
-def render_placeholders(text: str, values: Mapping[str, str], quote: Callable[[str], str]) -> str:
-    """text with every placeholder replaced by its (quoted) value."""
-    return reduce(partial(replace_placeholder, quote), values.items(), text)
-
-
-def identity(value: str) -> str:
-    """Leave value unchanged."""
-    return value
-
-
-def quoting_for(path: Path) -> Callable[[str], str]:
-    """Shell scripts get single-quoted values; other files the raw value."""
-    return bash_quoted if path.suffix == ".sh" else identity
 
 
 # --- Input / output (impure edges) --------------------------------------------
@@ -1822,33 +1699,6 @@ def resolve_digest(image: str) -> str:
     return digest
 
 
-def placeholder_files(output: Path) -> tuple[Path, ...]:
-    """Generated text files that may hold placeholders."""
-    return tuple(path for path in sorted(output.rglob("*")) if path.is_file() and path.suffix in (".sh", ".md"))
-
-
-@dataclass(frozen=True)
-class Outputs:
-    """Generated files rewritten by render."""
-
-    policy_script: Path
-    claude_settings: Path
-    kit: Path
-    create_script: Path
-    smart_warnings: Path
-
-
-def outputs_for(output: Path, project: str) -> Outputs:
-    """Where the generated files live under the output directory."""
-    return Outputs(
-        policy_script=output / "scripts" / "sbx-policy.sh",
-        claude_settings=output / ".claude" / "settings.json",
-        kit=output / ".sbx" / project / f"{project}.yaml",
-        create_script=output / "scripts" / "sbx-create.sh",
-        smart_warnings=output / "scripts" / "smart-warnings.sh",
-    )
-
-
 @dataclass(frozen=True)
 class Project:
     """A config merged with the base, the tool catalog and the registers, every check passed."""
@@ -1890,46 +1740,6 @@ def load_project(  # pylint: disable=too-many-locals
     return Project(project, parsed.config, catalog, groups, claude_settings), ()
 
 
-def render_output(
-    base: Path, tools_catalog: Path, config: Path, output: Path, config_project_path: str | None = None
-) -> Problems:
-    """Check everything, then rewrite the generated files only if there is no problem."""
-    project, name_problems_ = read_project_name(config)
-    if project is None:
-        return name_problems_
-    files = outputs_for(output, project)
-    settings, script = read_json_table(files.claude_settings), read_text(files.policy_script)
-    kit, create = read_text(files.kit), read_text(files.create_script)
-    warnings = read_text(files.smart_warnings)
-    loaded, load_problems = load_project(base, tools_catalog, config, settings, config_project_path)
-    problems = (
-        load_problems
-        + marker_problems(script)
-        + single_marker_problems(kit, KIT_BUILD_MARKER, str(files.kit))
-        + single_marker_problems(create, TOOLS_INSTALL_MARKER, str(files.create_script))
-        + single_marker_problems(warnings, NETWORKS_WARNING_MARKER, str(files.smart_warnings))
-    )
-    if problems or loaded is None:
-        return problems
-    parsed, catalog, groups = loaded, loaded.catalog, loaded.groups
-    tools = resolved_tools(catalog, parsed.config.tools)
-    images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
-    files.policy_script.write_text(render_policy_script(script, parsed.config.network), encoding="utf-8")
-    files.claude_settings.write_text(render_claude_settings(settings, parsed.config.claude), encoding="utf-8")
-    files.kit.write_text(replace_marker(kit, KIT_BUILD_MARKER, kit_build_block(images)), encoding="utf-8")
-    files.create_script.write_text(
-        replace_marker(create, TOOLS_INSTALL_MARKER, tools_install_block(tools)), encoding="utf-8"
-    )
-    files.smart_warnings.write_text(
-        replace_marker(warnings, NETWORKS_WARNING_MARKER, networks_warning_block(networks_not_denied(groups, parsed.config))),
-        encoding="utf-8",
-    )
-    values = placeholder_values(parsed.config.project)
-    for path in placeholder_files(output):
-        path.write_text(render_placeholders(read_text(path), values, quoting_for(path)), encoding="utf-8")
-    return ()
-
-
 # --- Query: the merged config's values, for the chol commands -------------------
 
 LIB = Path(__file__).resolve().parent
@@ -1956,15 +1766,16 @@ def network_rule_entries(policy: NetworkPolicy) -> tuple[str, ...]:
 
 
 def project_entries(project: ProjectSettings, name: str) -> tuple[str, ...]:
-    """The "key=value" entries of the project settings (placeholder values of the kit)."""
-    values = placeholder_values(project)
+    """The "key=value" entries of the project settings (all present once missing_project_settings passed)."""
+    repository = project.repository or Repository("", "")
+    github = project.vcs_provider == "github"
     return (
         f"name={name}",
-        f"vcs_provider={values['__VCS_PROVIDER__']}",
-        f"repo_url={values['__REPO_URL__']}",
-        f"repo_slug={values['__REPO_SLUG__']}",
-        f"git_name={values['__GIT_NAME__']}",
-        f"git_email={values['__GIT_EMAIL__']}",
+        f"vcs_provider={project.vcs_provider or 'none'}",
+        f"repo_url={repository.url}",
+        f"repo_slug={repository.slug}",
+        f"git_name={(project.git_name or '') if github else ''}",
+        f"git_email={(project.git_email or '') if github else ''}",
     )
 
 
@@ -2059,7 +1870,6 @@ def run_name(config: Path) -> int:
 
 USAGE = (
     "usage: render_config.py name CONFIG_TOML"
-    " | render BASE_TOML TOOLS_TOML CONFIG_TOML OUTPUT_DIR [CONFIG_PATH_IN_PROJECT]"
     f" | query {{{'|'.join(QUERY_KEYS)}}} CONFIG_TOML [CONFIG_PATH_IN_PROJECT]"
     " | kit CONFIG_TOML KIT_DIR [CONFIG_PATH_IN_PROJECT]"
 )
@@ -2071,9 +1881,6 @@ def main(argv: Sequence[str]) -> int:
     try:
         if command == "name" and len(arguments) == 1:
             return run_name(Path(arguments[0]))
-        if command == "render" and len(arguments) in (4, 5):
-            base, tools, config, output = map(Path, arguments[:4])
-            return report(render_output(base, tools, config, output, *arguments[4:]))
         if command == "query" and len(arguments) in (2, 3):
             return run_query(arguments[0], Path(arguments[1]), *arguments[2:])
         if command == "kit" and len(arguments) in (2, 3):

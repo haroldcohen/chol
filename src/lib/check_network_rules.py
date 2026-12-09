@@ -6,7 +6,7 @@ homoglyphs and punycode, invisible and bidi characters, control characters,
 CRLF and shell metacharacters, IP obfuscation, URL parser tricks, path traversal
 and multiple encodings. It never contacts a host: every check is local.
 
-The same checks run on two inputs:
+The same checks run on three inputs:
 
     python3 -I check_network_rules.py config FILE.toml [FILE.toml ...]
         Sandbox config files (chol check network config). Reads
@@ -16,9 +16,6 @@ The same checks run on two inputs:
         Register files (chol check network register, CI): every url and alias
         of every topic, every host and IP range of every network group.
         Requires Python 3.11+ (tomllib).
-    python3 -I check_network_rules.py policy scripts/sbx-policy.sh
-        A rendered policy script: the rule arrays it applies (sbx-policy.sh
-        before adding rules, sbx-create.sh, agent.sh before starting).
     python3 -I check_network_rules.py rules RULES_FILE
         A rules file (`render_config.py query network-rules`, used by the chol
         commands): NUL-terminated "decision|host" and "decision|host|METHOD|path".
@@ -35,7 +32,7 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import chain, dropwhile, takewhile
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -401,27 +398,11 @@ def register_values(node: Mapping[str, Any], source: str, location: str = "") ->
     return here + below
 
 
-# --- Values from a rendered policy script (pure, given its text) --------------
+# --- Values from rules (pure) ---------------------------------------------------
 
 REGISTER_PATH = re.compile(r"(?:[a-z][a-z0-9+.-]*://[^/?#]*)?(?P<path>[^?#]*)", re.I)
-POLICY_ARRAYS = ("ALLOW_HOSTS", "DENY_HOSTS", "HTTP_RULES")
-QUOTED = re.compile(r"'(?P<text>[^']*)'")
 HTTP_DECISIONS = ("allow", "deny")
 HTTP_METHOD = re.compile(r"[A-Z]+")
-
-
-def array_lines(lines: Sequence[str], name: str) -> tuple[tuple[int, str], ...]:
-    """(line number, stripped line) inside `NAME=( ... )`, comments and blank lines dropped."""
-    numbered = enumerate((line.strip() for line in lines), start=1)
-    from_start = tuple(dropwhile(lambda item: item[1] != f"{name}=(", numbered))
-    body = takewhile(lambda item: item[1] != ")", from_start[1:])
-    return tuple((number, line) for number, line in body if line and not line.startswith("#"))
-
-
-def array_count_problems(lines: Sequence[str], name: str, source: str) -> Problems:
-    """Each rule array must be defined exactly once."""
-    count = sum(1 for line in lines if line.strip() == f"{name}=(")
-    return () if count == 1 else (Problem(source, name, f"array must be defined exactly once (found {count})"),)
 
 
 def http_rule_values(text: str, source: str, location: str) -> Parsed:
@@ -437,31 +418,6 @@ def http_rule_values(text: str, source: str, location: str) -> Parsed:
         (Value("path", path, source, f"{location} path"),) if path else ()
     )
     return Parsed(values, problems)
-
-
-def array_entry(name: str, source: str, number: int, line: str) -> Parsed:
-    """One array line: a plain single-quoted value, nothing else."""
-    location = f"{name} (line {number})"
-    match = QUOTED.fullmatch(line)
-    if match is None:
-        return Parsed((), (Problem(source, location, f"not a plain single-quoted value: {line!r}"),))
-    if name == "HTTP_RULES":
-        return http_rule_values(match.group("text"), source, location)
-    return Parsed((classified(match.group("text"), source, location),), ())
-
-
-def policy_values(script: str, source: str) -> Parsed:
-    """Every rule value of a rendered sbx-policy.sh."""
-    lines = script.split("\n")
-    return combine(
-        chain(
-            (Parsed((), array_count_problems(lines, name, source)) for name in POLICY_ARRAYS),
-            (array_entry(name, source, number, line) for name in POLICY_ARRAYS for number, line in array_lines(lines, name)),
-        )
-    )
-
-
-# --- Values from a rules file (pure, given its entries) --------------------------
 
 
 def rule_entry_values(entry: str, source: str, number: int) -> Parsed:
@@ -505,14 +461,6 @@ def read_config(path: Path, values_of: Callable[[Mapping[str, Any], str], tuple[
         return unreadable(path, error)
 
 
-def read_policy(path: Path) -> Parsed:
-    """Values of a rendered policy script."""
-    try:
-        return policy_values(path.read_text(encoding="utf-8"), str(path))
-    except (OSError, UnicodeDecodeError) as error:
-        return unreadable(path, error)
-
-
 def read_rules(path: Path) -> Parsed:
     """Values of a rules file."""
     try:
@@ -534,7 +482,7 @@ def report(parsed: Parsed, what: str) -> int:
 
 USAGE = (
     "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml [FILE.toml ...]"
-    " | policy SBX_POLICY_SH | rules RULES_FILE"
+    " | rules RULES_FILE"
 )
 
 
@@ -546,8 +494,6 @@ def main(argv: Sequence[str]) -> int:
     if command == "register" and arguments:
         parsed = combine(read_config(Path(argument), register_values) for argument in arguments)
         return report(parsed, ", ".join(arguments))
-    if command == "policy" and len(arguments) == 1:
-        return report(read_policy(Path(arguments[0])), arguments[0])
     if command == "rules" and len(arguments) == 1:
         return report(read_rules(Path(arguments[0])), arguments[0])
     print(USAGE, file=sys.stderr)

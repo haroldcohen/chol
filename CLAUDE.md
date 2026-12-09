@@ -19,7 +19,7 @@ There is no build, test suite or linter config. `chol` is bash (`src/bin`, `src/
 ```bash
 ./install.sh                         # links ~/.local/bin/chol (or $CHOL_BIN_DIR/chol) to src/bin/chol
 
-src/bin/chol check network config|register|policy|rules FILE...  # check_network_rules.py
+src/bin/chol check network config|register|rules FILE...  # check_network_rules.py
 src/bin/chol check settings [--config FILE]   # .claude/settings.json vs the config's merged settings
 src/bin/chol settings [--config FILE]         # prints the required .claude/settings.json
 src/bin/chol setup                            # sbx host settings, once per machine (restarts the sbx daemon), host only

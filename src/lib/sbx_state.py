@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Compare a sandbox's live network rules with the kit's, and apply the difference.
+"""Compare a sandbox's live network rules with the config's, and apply the difference.
 
-    python3 -I sbx_state.py plan  SANDBOX scripts/sbx-policy.sh
-    python3 -I sbx_state.py apply SANDBOX scripts/sbx-policy.sh
     python3 -I sbx_state.py plan|apply SANDBOX --rules RULES_FILE
     python3 -I sbx_state.py apply SANDBOX --rules RULES_FILE --yes
 
-Desired state: the rule arrays of the rendered sbx-policy.sh (ALLOW_HOSTS,
-DENY_HOSTS, HTTP_RULES), or a rules file (`render_config.py query network-rules`,
-used by the chol commands: NUL-terminated "decision|host" and
-"decision|host|METHOD|path"), checked by check_network_rules.py first. An empty
-desired state is refused: it would remove every rule. Actual state: `sbx policy ls SANDBOX --json`, read
+Desired state: a rules file (`render_config.py query network-rules`, written by
+the chol commands: NUL-terminated "decision|host" and "decision|host|METHOD|path"),
+checked by check_network_rules.py first. An empty or truncated rules file is
+refused: it would remove every rule. Actual state: `sbx policy ls SANDBOX --json`, read
 every time (no state file). Only the editable local rules scoped to this sandbox
 are managed; global, org, kit and default rules are listed, never changed.
 
@@ -30,9 +27,7 @@ import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 ALL_PATHS = "/**"
@@ -50,7 +45,7 @@ class Rule:
     resource: str
     method: str = ""
     path: str = ""
-    given: str = field(default="", compare=False)  # the value as written in sbx-policy.sh, for the sbx command
+    given: str = field(default="", compare=False)  # the value as given in the rules file, for the sbx command
 
     def describe(self) -> str:
         """Human-readable form."""
@@ -110,22 +105,7 @@ def http_rule(decision: str, host: str, method: str, path: str) -> Rule:
     return Rule(decision, http_host(host), method.upper(), path or ALL_PATHS, host)
 
 
-# --- Desired state: the rendered sbx-policy.sh (pure, given the checker module) -
-
-
-def desired_rules(checker: ModuleType, script: str) -> frozenset[Rule]:
-    """The rules of a rendered sbx-policy.sh (already checked by check_network_rules.py)."""
-    lines = script.split("\n")
-
-    def values(name: str) -> tuple[str, ...]:
-        matches = (checker.QUOTED.fullmatch(line) for _, line in checker.array_lines(lines, name))
-        return tuple(match.group("text") for match in matches if match is not None)
-
-    hosts = tuple(Rule("allow", normalized_resource(v), given=v) for v in values("ALLOW_HOSTS")) + tuple(
-        Rule("deny", normalized_resource(v), given=v) for v in values("DENY_HOSTS")
-    )
-    http = tuple(http_rule(*entry.split("|")) for entry in values("HTTP_RULES") if entry.count("|") == 3)
-    return frozenset(hosts + http)
+# --- Desired state: a rules file (pure, given its text) --------------------------
 
 
 def entry_rule(entry: str) -> Rule | None:
@@ -153,7 +133,7 @@ def desired_rules_of_entries(data: str) -> frozenset[Rule]:
 
 
 def is_managed(rule: Mapping[str, Any], sandbox: str) -> bool:
-    """An editable local network or HTTP rule scoped to this sandbox: what sbx-policy.sh adds."""
+    """An editable local network or HTTP rule scoped to this sandbox: what apply adds."""
     return (
         rule.get("scope") == f"sandbox:{sandbox}"
         and rule.get("layer") == "local"
@@ -238,7 +218,7 @@ def plan_lines(plan: Plan, sandbox: str) -> tuple[str, ...]:
 
 
 def add_command(rule: Rule, sandbox: str) -> tuple[str, ...]:
-    """The sbx command that adds a rule (no --path for all paths, as sbx-policy.sh does)."""
+    """The sbx command that adds a rule (no --path for all paths)."""
     base = ("sbx", "policy", rule.decision, "network", "--sandbox", sandbox, rule.given or rule.resource)
     if not rule.method:
         return base
@@ -270,18 +250,6 @@ def apply_commands(plan: Plan, sandbox: str) -> tuple[tuple[str, ...], ...]:
 # --- Input / output -----------------------------------------------------------
 
 
-def load_checker(scripts: Path) -> ModuleType:
-    """check_network_rules.py, loaded from its path (python -I does not add the script folder to sys.path)."""
-    path = scripts / "check_network_rules.py"
-    spec = spec_from_file_location("check_network_rules", path)
-    if spec is None or spec.loader is None:
-        raise StateError(f"cannot load {path}")
-    module = module_from_spec(spec)
-    sys.modules[spec.name] = module  # dataclasses look their module up there
-    spec.loader.exec_module(module)
-    return module
-
-
 def run_sbx(command: Iterable[str]) -> str:
     """Run an sbx command and return its output."""
     args = tuple(command)
@@ -294,27 +262,19 @@ def run_sbx(command: Iterable[str]) -> str:
     return result.stdout
 
 
-@dataclass(frozen=True)
-class Desired:
-    """Where the desired rules come from: a rendered sbx-policy.sh, or a rules file."""
-
-    path: Path
-    rules_file: bool = False
-
-
-def read_desired(source: Desired) -> frozenset[Rule]:
-    """The desired rules; never empty."""
+def read_desired(rules_file: Path) -> frozenset[Rule]:
+    """The desired rules of a rules file; never empty."""
     try:
-        text = source.path.read_text(encoding="utf-8")
+        text = rules_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise StateError(f"cannot read {source.path}: {error}") from error
-    rules = desired_rules_of_entries(text) if source.rules_file else desired_rules(load_checker(source.path.parent), text)
+        raise StateError(f"cannot read {rules_file}: {error}") from error
+    rules = desired_rules_of_entries(text)
     if not rules:
-        raise StateError(f"no rule in {source.path}: refusing to remove every rule of the sandbox")
+        raise StateError(f"no rule in {rules_file}: refusing to remove every rule of the sandbox")
     return rules
 
 
-def current_plan(sandbox: str, source: Desired) -> Plan:
+def current_plan(sandbox: str, source: Path) -> Plan:
     """Read both states and compare them."""
     desired = read_desired(source)
     try:
@@ -335,14 +295,14 @@ def confirmed() -> bool:
         return False
 
 
-def plan_command(sandbox: str, source: Desired) -> int:
+def plan_command(sandbox: str, source: Path) -> int:
     """`plan`: print the differences."""
     plan = current_plan(sandbox, source)
     print("\n".join(plan_lines(plan, sandbox)))
     return 0 if plan.in_sync else 2
 
 
-def apply_command(sandbox: str, source: Desired, assume_yes: bool = False) -> int:
+def apply_command(sandbox: str, source: Path, assume_yes: bool = False) -> int:
     """`apply`: print the plan, confirm (unless assume_yes), run it, check the result."""
     plan = current_plan(sandbox, source)
     print("\n".join(plan_lines(plan, sandbox)))
@@ -362,24 +322,21 @@ def apply_command(sandbox: str, source: Desired, assume_yes: bool = False) -> in
     return 0
 
 
-USAGE = "usage: sbx_state.py plan|apply SANDBOX (SBX_POLICY_SH | --rules RULES_FILE) | apply SANDBOX --rules RULES_FILE --yes"
+USAGE = "usage: sbx_state.py plan|apply SANDBOX --rules RULES_FILE | apply SANDBOX --rules RULES_FILE --yes"
 
 
 def main(argv: Sequence[str]) -> int:
     """Dispatch the command and return the exit code."""
     command, *arguments = argv[1:] or ("",)
     commands = {"plan": plan_command, "apply": apply_command}
-    if command in commands and len(arguments) == 2:
-        source = Desired(Path(arguments[1]))
-    elif command in commands and len(arguments) == 3 and arguments[1] == "--rules":
-        source = Desired(Path(arguments[2]), rules_file=True)
-    elif command == "apply" and len(arguments) == 4 and arguments[1] == "--rules" and arguments[3] == "--yes":
-        source = Desired(Path(arguments[2]), rules_file=True)
-    else:
+    with_rules = len(arguments) >= 3 and arguments[1] == "--rules"
+    assume_yes = command == "apply" and len(arguments) == 4 and arguments[3] == "--yes"
+    if command not in commands or not with_rules or len(arguments) != (4 if assume_yes else 3):
         print(USAGE, file=sys.stderr)
         return 1
+    source = Path(arguments[2])
     try:
-        if command == "apply" and len(arguments) == 4:
+        if assume_yes:
             return apply_command(arguments[0], source, assume_yes=True)
         return commands[command](arguments[0], source)
     except StateError as error:

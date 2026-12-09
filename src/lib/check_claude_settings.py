@@ -1,19 +1,15 @@
 """Check that the project's Claude settings contain the required sandbox settings.
 
 The project's ``.claude/settings.json`` must contain at least everything from the
-generated reference ``.sbx/<project>/claude-settings.required.json``: every
-allow/ask/deny rule, and the same value for every other setting.
+reference REQUIRED_JSON (the config's merged settings, written by the chol
+commands with `render_config.py query claude-settings`): every allow/ask/deny
+rule, and the same value for every other setting.
 ``.claude/settings.local.json`` must not re-enable bypass (YOLO) mode.
 
 Always run in isolated mode, so nothing is imported from the (sandbox-writable)
 project folder:
 
-    python3 -I scripts/check_claude_settings.py [PROJECT_ROOT]
     python3 -I check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON
-
-The reference is the kit's .sbx/<project>/claude-settings.required.json, or
-REQUIRED_JSON (the chol commands pass the config's merged settings,
-`render_config.py query claude-settings`).
 
 Requires Python 3.10+. Standard library only.
 """
@@ -28,8 +24,6 @@ from functools import partial, reduce
 from itertools import chain
 from pathlib import Path
 from typing import Any, TypeAlias
-
-PROJECT = "__PROJECT__"
 
 Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | None"
 
@@ -79,7 +73,6 @@ class SettingsPaths:
     required: Path
     settings: Path
     local: Path
-    required_is_temporary: bool = False  # a file the caller deletes: not worth pointing to
 
 
 @dataclass(frozen=True)
@@ -106,11 +99,10 @@ class SettingsError(Exception):
 # --- Input (the only impure part, besides main) -------------------------------
 
 
-def settings_paths(project_root: Path, required: Path | None = None) -> SettingsPaths:
-    """Locate the reference (the kit's, unless given) and the project's settings files under project_root."""
+def settings_paths(project_root: Path, required: Path) -> SettingsPaths:
+    """The reference, and the project's settings files under project_root."""
     return SettingsPaths(
-        required=required or project_root / ".sbx" / PROJECT / "claude-settings.required.json",
-        required_is_temporary=required is not None,
+        required=required,
         settings=project_root / ".claude" / "settings.json",
         local=project_root / ".claude" / "settings.local.json",
     )
@@ -252,9 +244,7 @@ def render_report(paths: SettingsPaths, violations: Violations) -> Report:
     lines = (
         f"ERROR: {paths.settings} does not contain the required sandbox settings:",
         *(f"  - {violation}" for violation in violations),
-        "Add the missing entries listed above."
-        if paths.required_is_temporary
-        else f"Merge the missing entries from {paths.required}.",
+        "Add the missing entries listed above ('chol settings' prints the required settings).",
     )
     return Report(passed=False, text="\n".join(lines))
 
@@ -272,21 +262,14 @@ def check_settings(paths: SettingsPaths) -> Report:
 # --- Entry point ----------------------------------------------------------------
 
 
-def default_project_root() -> Path:
-    """The project root, assuming this script lives in <root>/scripts/."""
-    return Path(__file__).resolve().parent.parent
-
-
 def main(argv: Sequence[str]) -> int:
     """Run the check and return the process exit code."""
     arguments = tuple(argv[1:])
-    if len(arguments) not in (0, 1, 3) or (len(arguments) == 3 and arguments[1] != "--required"):
-        print("usage: check_claude_settings.py [PROJECT_ROOT] | PROJECT_ROOT --required REQUIRED_JSON", file=sys.stderr)
+    if len(arguments) != 3 or arguments[1] != "--required":
+        print("usage: check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON", file=sys.stderr)
         return 2
-    project_root = Path(arguments[0]) if arguments else default_project_root()
-    required = Path(arguments[2]) if len(arguments) == 3 else None
     try:
-        report = check_settings(settings_paths(project_root, required))
+        report = check_settings(settings_paths(Path(arguments[0]), Path(arguments[2])))
     except SettingsError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
