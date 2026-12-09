@@ -8,7 +8,9 @@ allow/ask/deny rule, and the same value for every other setting.
 Always run in isolated mode, so nothing is imported from the (sandbox-writable)
 project folder:
 
-    python3 -I scripts/check_claude_settings.py [PROJECT_ROOT]
+    python3 -I scripts/check_claude_settings.py [PROJECT_ROOT [PROJECT]]
+
+PROJECT defaults to this kit's project (set when the kit is rendered).
 
 Requires Python 3.10+. Standard library only.
 """
@@ -21,10 +23,12 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial, reduce
 from itertools import chain
+import re
 from pathlib import Path
 from typing import Any, TypeAlias
 
 PROJECT = "__PROJECT__"
+PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | None"
 
@@ -100,10 +104,10 @@ class SettingsError(Exception):
 # --- Input (the only impure part, besides main) -------------------------------
 
 
-def settings_paths(project_root: Path) -> SettingsPaths:
+def settings_paths(project_root: Path, project: str = PROJECT) -> SettingsPaths:
     """Locate the reference and the project's settings files under project_root."""
     return SettingsPaths(
-        required=project_root / ".sbx" / PROJECT / "claude-settings.required.json",
+        required=project_root / ".sbx" / project / "claude-settings.required.json",
         settings=project_root / ".claude" / "settings.json",
         local=project_root / ".claude" / "settings.local.json",
     )
@@ -270,9 +274,16 @@ def default_project_root() -> Path:
 
 def main(argv: Sequence[str]) -> int:
     """Run the check and return the process exit code."""
+    if len(argv) > 3:
+        print("usage: check_claude_settings.py [PROJECT_ROOT [PROJECT]]", file=sys.stderr)
+        return 2
     project_root = Path(argv[1]) if len(argv) > 1 else default_project_root()
+    project = argv[2] if len(argv) > 2 else PROJECT
+    if not PROJECT_NAME.fullmatch(project):
+        print(f"ERROR: invalid project name {project!r}", file=sys.stderr)
+        return 2
     try:
-        report = check_settings(settings_paths(project_root))
+        report = check_settings(settings_paths(project_root, project))
     except SettingsError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

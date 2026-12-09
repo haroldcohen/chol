@@ -39,6 +39,14 @@ A full render needs `docker buildx` and access to the tool image registries (`gh
 
 Always run Python with `-I`, as the scripts do.
 
+**chol CLI** (in progress, replaces the generated kit scripts step by step; the product is being renamed Chol): `install.sh` links `~/.local/bin/chol` (or `$CHOL_BIN_DIR/chol`) to `src/bin/chol`, a dispatcher that runs `src/libexec/chol-<command>` with `CHOL_ROOT` set to `src/`. Commands so far:
+
+```bash
+src/bin/chol check network config|register|policy FILE...   # check_network_rules.py
+src/bin/chol check settings [PROJECT_DIR]                    # check_claude_settings.py, project from .sbx/<project>/
+src/bin/chol version                                         # src/VERSION
+```
+
 ## Architecture
 
 **Pipeline** (`src/make-sandbox.sh`):

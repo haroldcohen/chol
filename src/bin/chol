@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# chol: run a chol command. `chol NAME ARGS...` runs libexec/chol-NAME ARGS...
+# Installed as a symlink (install.sh): the real path is resolved to find libexec/.
+set -euo pipefail
+
+die() { echo "chol: $*" >&2; exit 1; }
+
+# Real path of this script, following symlinks (no readlink -f: missing on older macOS)
+self="${BASH_SOURCE[0]}"
+while [[ -L "$self" ]]; do
+  target="$(readlink "$self")"
+  [[ "$target" == /* ]] || target="$(dirname "$self")/${target}"
+  self="$target"
+done
+CHOL_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
+export CHOL_ROOT
+LIBEXEC="${CHOL_ROOT}/libexec"
+
+commands() {
+  local file
+  for file in "$LIBEXEC"/chol-*; do
+    [[ -f "$file" && -x "$file" ]] && echo "  ${file##*/chol-}"
+  done
+}
+
+usage() {
+  cat <<EOF
+usage: chol COMMAND [ARGS...]
+
+Commands:
+$(commands)
+  version
+  help
+
+Run 'chol COMMAND --help' for a command's usage.
+EOF
+}
+
+command="${1:-help}"
+case "$command" in
+  help | -h | --help) usage; exit 0 ;;
+  version | --version) cat "${CHOL_ROOT}/VERSION"; exit 0 ;;
+esac
+
+# Command names only: no path, no option, nothing the shell could misread
+[[ "$command" =~ ^[a-z][a-z0-9-]*$ ]] || { usage >&2; die "invalid command: '${command}'"; }
+program="${LIBEXEC}/chol-${command}"
+[[ -f "$program" && -x "$program" ]] || { usage >&2; die "unknown command: '${command}'"; }
+shift
+exec "$program" "$@"
