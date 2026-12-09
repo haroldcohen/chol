@@ -45,6 +45,7 @@ prints one value list of the merged config, each entry followed by a NUL byte
     allow-hosts          hosts and IP ranges to allow
     deny-hosts           hosts and IP ranges to deny
     http-rules           decision|host|METHOD|path (empty path = all paths)
+    network-rules        all of the above: decision|host, decision|host|METHOD|path
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
     claude-settings      the merged .claude/settings.json (JSON, not NUL-separated)
@@ -1940,6 +1941,15 @@ def tool_entry(tool: Tool) -> str:
     return f"{tool.name}|{kind}|{spec or ''}|{tool.command or tool.name}"
 
 
+def network_rule_entries(policy: NetworkPolicy) -> tuple[str, ...]:
+    """Every network rule, "decision|host" (or IP range) or "decision|host|METHOD|path": what sbx is given."""
+    return (
+        *(f"allow|{value}" for value in chain(policy.allow_hosts, policy.allow_networks)),
+        *(f"deny|{value}" for value in chain(policy.deny_hosts, policy.deny_networks)),
+        *map(http_rule_entry, policy.http_rules),
+    )
+
+
 def project_entries(project: ProjectSettings, name: str) -> tuple[str, ...]:
     """The "key=value" entries of the project settings (placeholder values of the kit)."""
     values = placeholder_values(project)
@@ -1958,6 +1968,7 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "allow-hosts": lambda loaded: tuple(chain(loaded.config.network.allow_hosts, loaded.config.network.allow_networks)),
     "deny-hosts": lambda loaded: tuple(chain(loaded.config.network.deny_hosts, loaded.config.network.deny_networks)),
     "http-rules": lambda loaded: tuple(map(http_rule_entry, loaded.config.network.http_rules)),
+    "network-rules": lambda loaded: network_rule_entries(loaded.config.network),
     "tools": lambda loaded: tuple(map(tool_entry, resolved_tools(loaded.catalog, loaded.config.tools))),
     "networks-not-denied": lambda loaded: tuple(
         f"{group.name}|{group.description}" for group in networks_not_denied(loaded.groups, loaded.config)

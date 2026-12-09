@@ -19,6 +19,9 @@ The same checks run on two inputs:
     python3 -I check_network_rules.py policy scripts/sbx-policy.sh
         A rendered policy script: the rule arrays it applies (sbx-policy.sh
         before adding rules, sbx-create.sh, agent.sh before starting).
+    python3 -I check_network_rules.py rules RULES_FILE
+        A rules file (`render_config.py query network-rules`, used by the chol
+        commands): NUL-terminated "decision|host" and "decision|host|METHOD|path".
 
 Exit code: 0 no problem, 1 problems found (listed on stderr), 2 usage error.
 Standard library only, Python 3.10+, no project-specific value: portable as is.
@@ -458,6 +461,30 @@ def policy_values(script: str, source: str) -> Parsed:
     )
 
 
+# --- Values from a rules file (pure, given its entries) --------------------------
+
+
+def rule_entry_values(entry: str, source: str, number: int) -> Parsed:
+    """One entry: "decision|host" (a host or IP range) or "decision|host|METHOD|path"."""
+    location = f"entry {number}"
+    fields = entry.split("|")
+    if len(fields) == 4:
+        return http_rule_values(entry, source, location)
+    if len(fields) != 2:
+        return Parsed((), (Problem(source, location, f"expected 'decision|host' or 'decision|host|METHOD|path': {entry!r}"),))
+    decision, host = fields
+    problems = (Problem(source, location, f"invalid decision {decision!r}"),) if decision not in HTTP_DECISIONS else ()
+    return Parsed((classified(host, source, location),), problems)
+
+
+def rules_values(data: str, source: str) -> Parsed:
+    """Every value of a rules file: NUL-terminated entries, the last one terminated too."""
+    entries = data.split("\0")
+    if entries[-1]:
+        return Parsed((), (Problem(source, "(file)", "last entry not NUL-terminated (truncated?)"),))
+    return combine(rule_entry_values(entry, source, number) for number, entry in enumerate(entries[:-1], start=1))
+
+
 # --- Input / output -----------------------------------------------------------
 
 
@@ -486,6 +513,14 @@ def read_policy(path: Path) -> Parsed:
         return unreadable(path, error)
 
 
+def read_rules(path: Path) -> Parsed:
+    """Values of a rules file."""
+    try:
+        return rules_values(path.read_text(encoding="utf-8"), str(path))
+    except (OSError, UnicodeDecodeError) as error:
+        return unreadable(path, error)
+
+
 def report(parsed: Parsed, what: str) -> int:
     """Print the result and return the exit code."""
     problems = parsed.problems + check_values(parsed.values)
@@ -497,7 +532,10 @@ def report(parsed: Parsed, what: str) -> int:
     return 0
 
 
-USAGE = "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml [FILE.toml ...] | policy SBX_POLICY_SH"
+USAGE = (
+    "usage: check_network_rules.py config FILE.toml [FILE.toml ...] | register FILE.toml [FILE.toml ...]"
+    " | policy SBX_POLICY_SH | rules RULES_FILE"
+)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -510,6 +548,8 @@ def main(argv: Sequence[str]) -> int:
         return report(parsed, ", ".join(arguments))
     if command == "policy" and len(arguments) == 1:
         return report(read_policy(Path(arguments[0])), arguments[0])
+    if command == "rules" and len(arguments) == 1:
+        return report(read_rules(Path(arguments[0])), arguments[0])
     print(USAGE, file=sys.stderr)
     return 2
 

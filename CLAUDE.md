@@ -49,8 +49,12 @@ Always run Python with `-I`, as the scripts do.
 ```bash
 src/bin/chol check network config|register|policy FILE...   # check_network_rules.py
 src/bin/chol check settings [PROJECT_DIR]                    # check_claude_settings.py, project from .sbx/<project>/
+src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), host only
+src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, host only
 src/bin/chol version                                         # src/VERSION
 ```
+
+Shared bash functions live in `src/lib/chol.sh` (sourced by the commands). The config is `--config FILE`, or `chol.toml` at the project root (the git repository of the current folder). Commands read it at run time through `render_config.py query` (NUL-terminated entries, never evaluated); `chol plan`/`apply` write `query network-rules` to a temporary rules file, check it with `check_network_rules.py rules`, then pass it to `sbx_state.py --rules`, which refuses an empty one.
 
 ## Architecture
 

@@ -3,9 +3,13 @@
 
     python3 -I sbx_state.py plan  SANDBOX scripts/sbx-policy.sh
     python3 -I sbx_state.py apply SANDBOX scripts/sbx-policy.sh
+    python3 -I sbx_state.py plan|apply SANDBOX --rules RULES_FILE
 
 Desired state: the rule arrays of the rendered sbx-policy.sh (ALLOW_HOSTS,
-DENY_HOSTS, HTTP_RULES). Actual state: `sbx policy ls SANDBOX --json`, read
+DENY_HOSTS, HTTP_RULES), or a rules file (`render_config.py query network-rules`,
+used by the chol commands: NUL-terminated "decision|host" and
+"decision|host|METHOD|path"), checked by check_network_rules.py first. An empty
+desired state is refused: it would remove every rule. Actual state: `sbx policy ls SANDBOX --json`, read
 every time (no state file). Only the editable local rules scoped to this sandbox
 are managed; global, org, kit and default rules are listed, never changed.
 
@@ -123,6 +127,27 @@ def desired_rules(checker: ModuleType, script: str) -> frozenset[Rule]:
     return frozenset(hosts + http)
 
 
+def entry_rule(entry: str) -> Rule | None:
+    """One rules-file entry, or None if it has neither 2 nor 4 fields."""
+    fields = entry.split("|")
+    if len(fields) == 2:
+        return Rule(fields[0], normalized_resource(fields[1]), given=fields[1])
+    if len(fields) == 4:
+        return http_rule(*fields)
+    return None
+
+
+def desired_rules_of_entries(data: str) -> frozenset[Rule]:
+    """The rules of a rules file (already checked by check_network_rules.py)."""
+    entries = data.split("\0")
+    if entries[-1]:
+        raise StateError("rules file: last entry not NUL-terminated (truncated?)")
+    rules = tuple(map(entry_rule, entries[:-1]))
+    if any(rule is None for rule in rules):
+        raise StateError("rules file: an entry has neither 2 nor 4 '|'-separated fields")
+    return frozenset(rule for rule in rules if rule is not None)
+
+
 # --- Actual state: sbx policy ls --json (pure, given the parsed JSON) ---------
 
 
@@ -198,9 +223,9 @@ def plan_lines(plan: Plan, sandbox: str) -> tuple[str, ...]:
             for rule in sorted(live.rules)
         ),
         *(f"- (empty rule)   [{live.id}]" for live in plan.remove if not live.rules),
-        *((f"Not managed by this kit (left as is): {len(unmanaged)} rule(s)", *unmanaged) if unmanaged else ()),
+        *((f"Not managed here (left as is): {len(unmanaged)} rule(s)", *unmanaged) if unmanaged else ()),
         (
-            f"In sync: {plan.unchanged} rule(s) of sandbox '{sandbox}' match the kit."
+            f"In sync: {plan.unchanged} rule(s) of sandbox '{sandbox}' match the desired rules."
             if plan.in_sync
             else f"Plan for sandbox '{sandbox}': {len(plan.add)} to add, {len(plan.remove)} to remove, "
             f"{plan.unchanged} unchanged."
@@ -268,13 +293,29 @@ def run_sbx(command: Iterable[str]) -> str:
     return result.stdout
 
 
-def current_plan(sandbox: str, policy_script: Path) -> Plan:
-    """Read both states and compare them."""
+@dataclass(frozen=True)
+class Desired:
+    """Where the desired rules come from: a rendered sbx-policy.sh, or a rules file."""
+
+    path: Path
+    rules_file: bool = False
+
+
+def read_desired(source: Desired) -> frozenset[Rule]:
+    """The desired rules; never empty."""
     try:
-        script = policy_script.read_text(encoding="utf-8")
+        text = source.path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise StateError(f"cannot read {policy_script}: {error}") from error
-    desired = desired_rules(load_checker(policy_script.parent), script)
+        raise StateError(f"cannot read {source.path}: {error}") from error
+    rules = desired_rules_of_entries(text) if source.rules_file else desired_rules(load_checker(source.path.parent), text)
+    if not rules:
+        raise StateError(f"no rule in {source.path}: refusing to remove every rule of the sandbox")
+    return rules
+
+
+def current_plan(sandbox: str, source: Desired) -> Plan:
+    """Read both states and compare them."""
+    desired = read_desired(source)
     try:
         document = json.loads(run_sbx(("sbx", "policy", "ls", sandbox, "--json")))
     except json.JSONDecodeError as error:
@@ -293,16 +334,16 @@ def confirmed() -> bool:
         return False
 
 
-def plan_command(sandbox: str, policy_script: Path) -> int:
+def plan_command(sandbox: str, source: Desired) -> int:
     """`plan`: print the differences."""
-    plan = current_plan(sandbox, policy_script)
+    plan = current_plan(sandbox, source)
     print("\n".join(plan_lines(plan, sandbox)))
     return 0 if plan.in_sync else 2
 
 
-def apply_command(sandbox: str, policy_script: Path) -> int:
+def apply_command(sandbox: str, source: Desired) -> int:
     """`apply`: print the plan, confirm, run it, check the result."""
-    plan = current_plan(sandbox, policy_script)
+    plan = current_plan(sandbox, source)
     print("\n".join(plan_lines(plan, sandbox)))
     if plan.in_sync:
         return 0
@@ -312,26 +353,30 @@ def apply_command(sandbox: str, policy_script: Path) -> int:
     for command in apply_commands(plan, sandbox):
         print("  " + " ".join(command))
         run_sbx(command)
-    after = current_plan(sandbox, policy_script)
+    after = current_plan(sandbox, source)
     if not after.in_sync:
         print("\n".join(plan_lines(after, sandbox)), file=sys.stderr)
         raise StateError("still not in sync after apply (listed above)")
-    print(f"Applied: sandbox '{sandbox}' matches the kit ({after.unchanged} rules).")
+    print(f"Applied: sandbox '{sandbox}' matches the desired rules ({after.unchanged} rules).")
     return 0
 
 
-USAGE = "usage: sbx_state.py plan|apply SANDBOX SBX_POLICY_SH"
+USAGE = "usage: sbx_state.py plan|apply SANDBOX (SBX_POLICY_SH | --rules RULES_FILE)"
 
 
 def main(argv: Sequence[str]) -> int:
     """Dispatch the command and return the exit code."""
     command, *arguments = argv[1:] or ("",)
     commands = {"plan": plan_command, "apply": apply_command}
-    if command not in commands or len(arguments) != 2:
+    if command in commands and len(arguments) == 2:
+        source = Desired(Path(arguments[1]))
+    elif command in commands and len(arguments) == 3 and arguments[1] == "--rules":
+        source = Desired(Path(arguments[2]), rules_file=True)
+    else:
         print(USAGE, file=sys.stderr)
         return 1
     try:
-        return commands[command](arguments[0], Path(arguments[1]))
+        return commands[command](arguments[0], source)
     except StateError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
