@@ -13,6 +13,13 @@ a default-deny network, one read-write mount (the project), and credentials kept
 on the host. `chol` creates and manages that sandbox from one config file,
 `chol.toml`, at the root of the project.
 
+**Sandboxing as code**, for AI agents: the whole sandbox (network rules, tools,
+mounts, Claude's permissions) is described in that one versioned file. `chol plan`
+shows how the live network rules differ from it and `chol apply` brings them back
+in line; a recreate rebuilds everything else from the same file. The agent can read
+the policy that confines it, but never edit it: the file is protected in the sandbox
+and checked from the host.
+
 Formerly Sandman. Beta: expect rough edges.
 
 ---
