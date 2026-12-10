@@ -1,6 +1,6 @@
 # Sandbox config for chol: chol.toml at the project root (or chol COMMAND --config <this-file>).
 # Rules are added on top of the base (lib/policy.base.toml and
-# share/claude-settings.json): nothing here can remove or override a base rule.
+# share/claude-settings.toml): nothing here can remove or override a base rule.
 # Required: [project] name and [project.vcs] provider (+ url for github).
 # Everything else is optional. Unknown keys are rejected. Variables, replaced as
 # plain text (never evaluated): "$PROJECT" (project name); with provider "github",

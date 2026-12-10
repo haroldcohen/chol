@@ -1,0 +1,96 @@
+# Chol's Claude Code settings: what .claude/settings.json must, should and must
+# not contain. Keys use the same nesting as settings.json (TOML dotted keys).
+#
+# required     chol check settings fails if an entry is missing or different.
+# recommended  printed by chol settings with the required entries; not checked.
+# forbidden    chol check settings fails if present (settings.json or
+#              settings.local.json): `keys` are forbidden whatever their value,
+#              `values` lists the forbidden values or list entries of a key.
+#
+# [project.agents.claude.permissions] in a config adds required rules.
+
+[required]
+attribution.sessionUrl = false
+permissions.disableBypassPermissionsMode = "disable"
+permissions.deny = [
+  "Edit(./.claude/settings.json)",
+  "Edit(./scripts/**)",
+  "Edit(./.sbx/**)",
+  "Bash(git remote add:*)",
+  "Bash(git remote remove:*)",
+  "Bash(git remote rename:*)",
+  "Bash(git remote set-url:*)",
+  "Bash(git push*--force*)",
+  "Bash(git push* -f*)",
+  "Bash(git credential:*)",
+  "Bash(git config*credential*)",
+  "Bash(git config --global:*)",
+  "Bash(gh auth token:*)",
+  "Bash(*gh auth token*)",
+  "Bash(*--show-token*)",
+  "Bash(gh auth status* -t*)",
+  "Bash(gh auth login:*)",
+  "Bash(gh auth logout:*)",
+  "Bash(gh auth refresh:*)",
+  "Bash(gh secret:*)",
+  "Bash(gh variable:*)",
+  "Bash(gh ssh-key:*)",
+  "Bash(gh gpg-key:*)",
+  "Bash(gh repo delete:*)",
+  "Bash(gh api*DELETE*)",
+  "Bash(gh repo edit:*)",
+  "Bash(glab auth:*)",
+  "Bash(npm token:*)",
+  "Bash(npm config get:*)",
+  "Bash(docker login:*)",
+  "Bash(env)",
+  "Bash(env | *)",
+  "Bash(printenv*)",
+  "Bash(set)",
+  "Bash(export -p)",
+  "Read(./.env)",
+  "Read(./.env.*)",
+  "Read(./secrets/**)",
+  "Read(./**/*.pem)",
+  "Read(./**/*.key)",
+  "Read(~/.config/gh/**)",
+  "Read(~/.config/glab-cli/**)",
+  "Read(~/.ssh/**)",
+  "Read(~/.gnupg/**)",
+  "Read(~/.git-credentials)",
+  "Read(~/.netrc)",
+  "Read(~/.npmrc)",
+  "Read(~/.pypirc)",
+  "Read(~/.docker/config.json)",
+  "Read(~/.config/pypoetry/auth.toml)",
+  "Read(~/.local/share/keyrings/**)",
+  "Read(~/.claude/.credentials.json)",
+  "Read(~/.ollama/id_*)",
+  "Read(~/.bash_history)",
+  "Read(~/.zsh_history)",
+  "mcp__pycharm__execute_terminal_command",
+]
+
+[recommended]
+"$schema" = "https://json.schemastore.org/claude-code-settings.json"
+permissions.allow = [
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(git show:*)",
+  "Bash(git commit:*)",
+  "Bash(git push:*)",
+]
+
+[forbidden]
+keys = [
+  "apiKeyHelper",
+  "env.ANTHROPIC_BASE_URL",
+  "env.ANTHROPIC_API_KEY",
+  "env.ANTHROPIC_AUTH_TOKEN",
+]
+
+[forbidden.values]
+permissions.defaultMode = ["bypassPermissions"]
+permissions.allow = ["Bash", "Bash(*)"]
+enableAllProjectMcpServers = [true]

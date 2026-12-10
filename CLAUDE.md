@@ -36,7 +36,7 @@ python3 -I src/lib/render_config.py name chol.toml
 
 # Query one value list of the merged, checked config (NUL-terminated entries, read with
 # mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, network-rules, tools,
-# networks-not-denied, or claude-settings (JSON).
+# networks-not-denied, or claude-settings / claude-required (JSON).
 python3 -I src/lib/render_config.py query network-rules CONFIG.toml [CONFIG_PATH_IN_PROJECT]
 
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs and registers
@@ -50,9 +50,9 @@ Always run Python with `-I`, as the scripts do.
 
 ## Architecture
 
-**Layout** (`CHOL_ROOT` = `src/`): `bin/chol` is a dispatcher that runs `libexec/chol-<command>` (plain lowercase names only) with `CHOL_ROOT` set. Shared bash functions are in `lib/chol.sh`. Python and data are in `lib/` (`render_config.py`, `check_network_rules.py`, `check_claude_settings.py`, `sbx_state.py`, `policy.base.toml`, `tools.toml`, `smart_registers/`). Files `chol` generates from live in `share/` (`claude-settings.json`, the base Claude settings; `kit/kit.yaml` and `kit/context.md`, with `__PROJECT__` and the `# @KIT:BUILD@` marker).
+**Layout** (`CHOL_ROOT` = `src/`): `bin/chol` is a dispatcher that runs `libexec/chol-<command>` (plain lowercase names only) with `CHOL_ROOT` set. Shared bash functions are in `lib/chol.sh`. Python and data are in `lib/` (`render_config.py`, `check_network_rules.py`, `check_claude_settings.py`, `sbx_state.py`, `policy.base.toml`, `tools.toml`, `smart_registers/`). Files `chol` generates from live in `share/` (`claude-settings.toml`, the Claude settings Chol requires, recommends or forbids; `kit/kit.yaml` and `kit/context.md`, with `__PROJECT__` and the `# @KIT:BUILD@` marker).
 
-**Config at run time.** Every command finds the project root (the closest folder holding `.git`, found without running git: the project's `.git/config` is writable from the sandbox), reads `--config FILE` or `chol.toml` there, and gets its values through `render_config.py query` (NUL-terminated entries, never evaluated). `render_config.py` merges three inputs: the base (`lib/policy.base.toml` plus `share/claude-settings.json`), the tool catalog (`lib/tools.toml`) and the project config, and runs every check below on each query. Values that reach a shell command are passed as arguments, never as code.
+**Config at run time.** Every command finds the project root (the closest folder holding `.git`, found without running git: the project's `.git/config` is writable from the sandbox), reads `--config FILE` or `chol.toml` there, and gets its values through `render_config.py query` (NUL-terminated entries, never evaluated). `render_config.py` merges three inputs: the base (`lib/policy.base.toml` plus the required settings of `share/claude-settings.toml`), the tool catalog (`lib/tools.toml`) and the project config, and runs every check below on each query. Values that reach a shell command are passed as arguments, never as code.
 
 **Network rules.** `chol plan`/`apply`/`run`/`create` write `query network-rules` to a temporary rules file (`decision|host` and `decision|host|METHOD|path`), check it with `check_network_rules.py rules`, then pass it to `sbx_state.py --rules`, which refuses an empty or truncated one.
 

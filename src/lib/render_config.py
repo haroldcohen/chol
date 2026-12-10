@@ -1,14 +1,16 @@
 """Read a chol config: merge it with the base, check it, and print its values.
 
 The config file is required: it names the project ([project] name) and its
-version control ([project.vcs] provider = "github" with a url, or "none"). The base (lib/policy.base.toml, share/claude-settings.json) is merged
-with it. A config can only add rules: base rules are never removed. The merged result
-is rejected if:
+version control ([project.vcs] provider = "github" with a url, or "none"). The base
+(lib/policy.base.toml, and the required Claude settings of share/claude-settings.toml)
+is merged with it. A config can only add rules: base rules are never removed. The
+merged result is rejected if:
 
 - a denied host is also allowed (as a host or by an HTTP allow rule);
 - an allowed IP or range lies inside a denied range;
 - the same HTTP rule is both allowed and denied;
-- the same Claude permission rule is in more than one of allow / ask / deny.
+- the same Claude permission rule is in more than one of allow / ask / deny
+  (recommended rules of share/claude-settings.toml included).
 
 Variables in any string value (base and config) are replaced as plain text, never
 evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
@@ -24,8 +26,9 @@ CONFIG_PATH_IN_PROJECT is the config's path relative to the project root, when
 it lives in the project: the agent is then denied editing it (Edit(./<path>)).
 
 `name` prints the validated project name. The base is lib/policy.base.toml and
-share/claude-settings.json. With provider "github", the GitHub network rules are
-generated. Tools named in [project.tools] come from lib/tools.toml (the catalog).
+share/claude-settings.toml (required, recommended and forbidden Claude settings).
+With provider "github", the GitHub network rules are generated. Tools named in
+[project.tools] come from lib/tools.toml (the catalog).
 Topics named in [smart.safe-websearch] come from the register
 lib/smart_registers/safe_websearch/topics/ (one file per top-level topic):
 each selected URL becomes GET and HEAD allow rules; an unknown topic, or a site
@@ -45,7 +48,9 @@ every key left out is reported as a warning.
     network-rules        all of the above: decision|host, decision|host|METHOD|path
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
-    claude-settings      the merged .claude/settings.json (JSON, not NUL-separated)
+    claude-settings      the .claude/settings.json to write: required and recommended settings
+                         (JSON, not NUL-separated)
+    claude-required      the settings .claude/settings.json must contain (JSON), for the check
 
 `kit` (called by chol create) writes the sbx kit into the existing, empty
 KIT_DIR: <project>.yaml with the tool images pinned by digest (`docker buildx
@@ -1526,6 +1531,133 @@ def checked(parsed: Parsed) -> Parsed:
     return Parsed(parsed.config, parsed.problems + conflicts)
 
 
+# --- Claude settings policy (pure) -------------------------------------------
+
+CLAUDE_POLICY_LEVELS = ("required", "recommended", "forbidden")
+FORBIDDEN_SECTIONS = ("keys", "values")
+
+
+@dataclass(frozen=True)
+class ClaudePolicy:
+    """Chol's Claude settings (share/claude-settings.toml), by level."""
+
+    required: Table
+    recommended: Table
+    forbidden: Table
+
+
+def child_location(location: str, key: str) -> str:
+    """The dotted location of key below location."""
+    return f"{location}.{key}" if location else key
+
+
+def merged_value(first: Any, second: Any, location: str) -> tuple[Any, tuple[str, ...]]:
+    """Tables merged by key, lists joined without duplicates, equal scalars kept; else a problem."""
+    if isinstance(first, Mapping) and isinstance(second, Mapping):
+        return merged_tables(first, second, location)
+    if isinstance(first, list) and isinstance(second, list):
+        return list(unique(chain(first, second))), ()
+    return first, (() if first == second else (f"{location}: required and recommended values differ",))
+
+
+def merged_entry(first: Table, second: Table, key: str, location: str) -> tuple[Any, tuple[str, ...]]:
+    """The merged value of key, present in first, second or both."""
+    if key not in second:
+        return first[key], ()
+    if key not in first:
+        return second[key], ()
+    return merged_value(first[key], second[key], child_location(location, key))
+
+
+def merged_tables(first: Table, second: Table, location: str = "") -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Deep merge of two settings tables, first's key order kept, and the problems."""
+    entries = tuple((key, merged_entry(first, second, key, location)) for key in unique(chain(first, second)))
+    return {key: value for key, (value, _) in entries}, flatten(problems for _, (_, problems) in entries)
+
+
+def policy_settings(policy: ClaudePolicy) -> Table:
+    """Recommended and required settings in one table (problems were reported when reading)."""
+    return merged_tables(policy.recommended, policy.required)[0]
+
+
+def permission_shape_problems(level: str, table: Table) -> tuple[str, ...]:
+    """The permission lists of a level must be lists of strings."""
+    permissions = table.get("permissions", {})
+    if not isinstance(permissions, Mapping):
+        return (f"{level}.permissions: must be a table",)
+    return tuple(
+        f"{level}.permissions.{name}: must be a list of strings"
+        for name in PERMISSION_LISTS
+        if name in permissions and not is_string_list(permissions[name])
+    )
+
+
+def forbidden_value_problems(table: Table, location: str) -> tuple[str, ...]:
+    """Every leaf of [forbidden.values] is a list of forbidden values."""
+    return flatten(
+        forbidden_value_problems(value, child_location(location, key))
+        if isinstance(value, Mapping)
+        else non_empty_list_problems(value, child_location(location, key))
+        for key, value in table.items()
+    )
+
+
+def non_empty_list_problems(value: Any, location: str) -> tuple[str, ...]:
+    """A forbidden value list: a non-empty list."""
+    return () if isinstance(value, list) and value else (f"{location}: must be a non-empty list",)
+
+
+def is_string_list(value: Any) -> bool:
+    """A list whose items are all strings."""
+    return isinstance(value, list) and len(strings_of(value)) == len(value)
+
+
+def forbidden_problems(forbidden: Table) -> tuple[str, ...]:
+    """[forbidden]: keys (dotted names, forbidden whatever their value) and values."""
+    keys, values = forbidden.get("keys", []), forbidden.get("values", {})
+    return (
+        tuple(f"forbidden.{key}: unknown key" for key in forbidden if key not in FORBIDDEN_SECTIONS)
+        + (() if is_string_list(keys) else ("forbidden.keys: must be a list of strings",))
+        + (
+            forbidden_value_problems(values, "forbidden.values")
+            if isinstance(values, Mapping)
+            else ("forbidden.values: must be a table",)
+        )
+    )
+
+
+def claude_policy_problems(document: Table) -> tuple[str, ...]:
+    """Structure problems of share/claude-settings.toml (Chol's own file)."""
+    unknown = tuple(f"{key}: unknown level" for key in document if key not in CLAUDE_POLICY_LEVELS)
+    not_tables = tuple(
+        f"{level}: must be a table"
+        for level in CLAUDE_POLICY_LEVELS
+        if not isinstance(document.get(level, {}), Mapping)
+    )
+    if unknown or not_tables:
+        return unknown + not_tables
+    required, recommended = document.get("required", {}), document.get("recommended", {})
+    return (
+        permission_shape_problems("required", required)
+        + permission_shape_problems("recommended", recommended)
+        + forbidden_problems(document.get("forbidden", {}))
+        + merged_tables(recommended, required)[1]
+    )
+
+
+def recommended_conflicts(required: ClaudePermissions, recommended: ClaudePermissions) -> Problems:
+    """A recommended rule in another list than the same required rule (base or project) is a conflict."""
+    required_lists = {"allow": required.allow, "ask": required.ask, "deny": required.deny}
+    recommended_lists = {"allow": recommended.allow, "ask": recommended.ask, "deny": recommended.deny}
+    return tuple(
+        Problem("merged config", "claude permissions", f"{rule!r} is in {kept} and in the recommended {other}")
+        for kept, other in product(PERMISSION_LISTS, PERMISSION_LISTS)
+        if kept != other
+        for rule in recommended_lists[other]
+        if rule in required_lists[kept]
+    )
+
+
 # --- Output values (pure) -----------------------------------------------------
 
 
@@ -1538,7 +1670,8 @@ def render_claude_settings(settings: Table, claude: ClaudePermissions) -> str:
     """The settings JSON with the merged permission lists, everything else unchanged."""
     current = settings.get("permissions", {})
     permissions = current if isinstance(current, Mapping) else {}
-    merged = {**permissions, "allow": list(claude.allow), "ask": list(claude.ask), "deny": list(claude.deny)}
+    others = {key: value for key, value in permissions.items() if key not in PERMISSION_LISTS}
+    merged = {"allow": list(claude.allow), "ask": list(claude.ask), "deny": list(claude.deny), **others}
     return json.dumps({**settings, "permissions": merged}, indent=2) + "\n"
 
 
@@ -1613,15 +1746,13 @@ def read_network_groups(folder: Path) -> tuple[tuple[NetworkGroup, ...], Problem
     return flatten(groups for groups, _ in parts), flatten(problems for _, problems in parts)
 
 
-def read_json_table(path: Path) -> Table:
-    """Parse a JSON object file, raising ConfigError if it is missing or invalid."""
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise ConfigError(f"cannot read {path}: {error}") from error
-    if not isinstance(document, Mapping):
-        raise ConfigError(f"{path} must contain a JSON object")
-    return document
+def read_claude_policy(path: Path) -> ClaudePolicy:
+    """Parse share/claude-settings.toml, raising ConfigError if it is invalid."""
+    document = read_toml(path)
+    problems = claude_policy_problems(document)
+    if problems:
+        raise ConfigError(f"invalid {path}: " + "; ".join(problems))
+    return ClaudePolicy(*(document.get(level, {}) for level in CLAUDE_POLICY_LEVELS))
 
 
 def read_text(path: Path) -> str:
@@ -1657,13 +1788,13 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
     base: Path,
     config: Path,
     variables: Mapping[str, str],
-    claude_settings: Table,
+    required_claude: Table,
     catalog: Catalog,
     smart: SmartRegisters,
     guard: Parsed,
 ) -> Parsed:
-    """Base Claude permissions + config guard + base TOML + config + tool and smart rules, merged and checked."""
-    base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(claude_settings)), ())
+    """Required Claude permissions + config guard + base TOML + config + tool and smart rules, merged and checked."""
+    base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(required_claude)), ())
     build: Callable[[Iterable[Path]], Parsed] = pipe(
         partial(map, partial(read_document, variables=variables)),
         partial(map, parse_named_document),
@@ -1707,11 +1838,11 @@ class Project:
     config: SandboxConfig
     catalog: Catalog
     groups: tuple[NetworkGroup, ...]
-    claude_settings: Table
+    claude_policy: ClaudePolicy
 
 
 def load_project(  # pylint: disable=too-many-locals
-    base: Path, tools_catalog: Path, config: Path, claude_settings: Table, config_project_path: str | None = None
+    base: Path, tools_catalog: Path, config: Path, claude_policy: ClaudePolicy, config_project_path: str | None = None
 ) -> tuple[Project | None, Problems]:
     """The config merged with every input and checked, or None and the problems.
 
@@ -1731,13 +1862,20 @@ def load_project(  # pylint: disable=too-many-locals
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
     smart = SmartRegisters(Websearch(register, bundles), groups)
     guard = config_guard(config_project_path)
-    parsed = load_config(base, config, variables, claude_settings, catalog, smart, guard)
+    parsed = load_config(base, config, variables, claude_policy.required, catalog, smart, guard)
+    recommended = recommended_conflicts(parsed.config.claude, claude_permissions_of(claude_policy.recommended))
     problems = (
-        catalog_problems + register_problems + bundle_problems + group_problems + variable_problems + parsed.problems
+        catalog_problems
+        + register_problems
+        + bundle_problems
+        + group_problems
+        + variable_problems
+        + parsed.problems
+        + recommended
     )
     if problems:
         return None, problems
-    return Project(project, parsed.config, catalog, groups, claude_settings), ()
+    return Project(project, parsed.config, catalog, groups, claude_policy), ()
 
 
 # --- Query: the merged config's values, for the chol commands -------------------
@@ -1745,7 +1883,7 @@ def load_project(  # pylint: disable=too-many-locals
 LIB = Path(__file__).resolve().parent
 DEFAULT_BASE = LIB / "policy.base.toml"
 DEFAULT_TOOLS = LIB / "tools.toml"
-DEFAULT_CLAUDE_SETTINGS = LIB.parent / "share" / "claude-settings.json"
+DEFAULT_CLAUDE_POLICY = LIB.parent / "share" / "claude-settings.toml"
 
 
 def tool_entry(tool: Tool) -> str:
@@ -1790,13 +1928,20 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
         f"{group.name}|{group.description}" for group in networks_not_denied(loaded.groups, loaded.config)
     ),
 }
-QUERY_KEYS = (*QUERIES, "claude-settings")
+JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
+    "claude-settings": lambda loaded: render_claude_settings(
+        policy_settings(loaded.claude_policy),
+        merge_claude(loaded.config.claude, claude_permissions_of(loaded.claude_policy.recommended)),
+    ),
+    "claude-required": lambda loaded: render_claude_settings(loaded.claude_policy.required, loaded.config.claude),
+}
+QUERY_KEYS = (*QUERIES, *JSON_QUERIES)
 
 
 def query_output(key: str, loaded: Project) -> tuple[bytes | None, Problems]:
     """The query's output: NUL-terminated entries, or the settings JSON. None if a value holds a NUL."""
-    if key == "claude-settings":
-        return render_claude_settings(loaded.claude_settings, loaded.config.claude).encode("utf-8"), ()
+    if key in JSON_QUERIES:
+        return JSON_QUERIES[key](loaded).encode("utf-8"), ()
     entries = QUERIES[key](loaded)
     with_nul = tuple(entry for entry in entries if "\0" in entry)
     if with_nul:
@@ -1809,8 +1954,8 @@ def run_query(key: str, config: Path, config_project_path: str | None = None) ->
     if key not in QUERY_KEYS:
         print(f"ERROR: unknown query {key!r}: use one of {', '.join(QUERY_KEYS)}", file=sys.stderr)
         return 2
-    settings = read_json_table(DEFAULT_CLAUDE_SETTINGS)
-    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, settings, config_project_path)
+    policy = read_claude_policy(DEFAULT_CLAUDE_POLICY)
+    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, policy, config_project_path)
     if loaded is None:
         return report(problems)
     output, output_problems = query_output(key, loaded)
@@ -1830,8 +1975,8 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
 
     output must be an existing, empty folder: chol create makes it on the host, outside the project.
     """
-    settings = read_json_table(DEFAULT_CLAUDE_SETTINGS)
-    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, settings, config_project_path)
+    policy = read_claude_policy(DEFAULT_CLAUDE_POLICY)
+    loaded, problems = load_project(DEFAULT_BASE, DEFAULT_TOOLS, config, policy, config_project_path)
     if loaded is None:
         return problems
     template_kit = read_text(KIT_TEMPLATE / "kit.yaml").replace("__PROJECT__", loaded.name)

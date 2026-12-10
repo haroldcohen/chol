@@ -2,7 +2,7 @@
 
 The project's ``.claude/settings.json`` must contain at least everything from the
 reference REQUIRED_JSON (the config's merged settings, written by the chol
-commands with `render_config.py query claude-settings`): every allow/ask/deny
+commands with `render_config.py query claude-required`): every allow/ask/deny
 rule, and the same value for every other setting.
 ``.claude/settings.local.json`` must not re-enable bypass (YOLO) mode.
 
