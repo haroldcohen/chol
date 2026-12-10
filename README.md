@@ -178,6 +178,7 @@ chol check network config chol.toml   # network values of a config
 chol check settings                   # .claude/settings.json (and .local) against the config
 chol verify                           # boundary checks from the host
 chol log                              # recent network requests: what was allowed or blocked
+chol policy                           # active network rules of the sandbox (wide table, in less -S)
 ```
 
 ## Day-to-day sbx commands
@@ -185,7 +186,6 @@ chol log                              # recent network requests: what was allowe
 ```bash
 sbx ls                                    # list sandboxes
 sbx                                       # interactive dashboard
-sbx policy ls <project> --wide | less -S
 sbx exec <project> -- bash                # shell inside the sandbox
 sbx stop <project>                        # pause, keeps login and state
 ```

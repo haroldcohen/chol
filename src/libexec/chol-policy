@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# chol policy [--config FILE]: list the sandbox's active network rules, with why any
+# are inactive or suppressed (sbx policy ls --wide). Reads only. Runs on the host
+# (needs sbx). In a terminal, the wide table opens in `less -S` (scroll sideways).
+# Config: --config FILE, or chol.toml at the project root (git repository).
+set -euo pipefail
+
+CHOL_USAGE="chol policy [--config FILE]"
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+
+chol_parse_config_args "$@"
+chol_load_config
+chol_require_sbx
+chol_sandbox_exists || chol_die "no sandbox '${CHOL_SANDBOX}': run chol create first."
+if [[ -t 1 ]] && command -v less >/dev/null; then
+  sbx policy ls "$CHOL_SANDBOX" --wide | less -S
+else
+  exec sbx policy ls "$CHOL_SANDBOX" --wide
+fi
