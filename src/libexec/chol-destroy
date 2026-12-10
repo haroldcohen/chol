@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chol rm [--config FILE]: back up Claude's memory and history from the sandbox,
+# chol destroy [--config FILE]: back up Claude's memory and history from the sandbox,
 # then remove the sandbox. chol create restores the latest backup into the next one.
 #
 # Host safety: the backup is packed INSIDE the sandbox and copied out as a single
@@ -8,7 +8,7 @@
 # committed), in the same folder as the kits' (sbx-rm.sh), so either can restore it.
 set -euo pipefail
 
-CHOL_USAGE="chol rm [--config FILE]"
+CHOL_USAGE="chol destroy [--config FILE]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 

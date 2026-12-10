@@ -29,7 +29,7 @@ src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks
 src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift, attaches (sbx run), host only
 src/bin/chol verify [--config FILE]  # boundary checks from the host, host only
 src/bin/chol log   [--config FILE]   # recent network requests, allowed or blocked (sbx policy log), host only
-src/bin/chol rm    [--config FILE]   # backs up ~/.claude to ~/.local/share/sbx-memory/<project>/, removes the sandbox, host only
+src/bin/chol destroy [--config FILE] # backs up ~/.claude to ~/.local/share/sbx-memory/<project>/, removes the sandbox, host only
 src/bin/chol version                 # src/VERSION
 
 # Validate a config and print its project name (no network, safe inside the sandbox)
@@ -73,7 +73,7 @@ Always run Python with `-I`, as the scripts do.
 
 **Self-hosting.** This repo runs in a sandbox made by `chol` itself: `chol.toml` (root) is this project's config, and `.claude/settings.json` is the output of `chol settings`. The kit lives on the host (`~/.local/share/chol/kits/chol/`), outside the project.
 
-A change to `src/` does not reach the live sandbox until the user runs it on the host: `chol apply` for network rules, `chol rm` + `chol create` for anything else (image, tools, mounts, secrets).
+A change to `src/` does not reach the live sandbox until the user runs it on the host: `chol apply` for network rules, `chol destroy` + `chol create` for anything else (image, tools, mounts, secrets).
 
 Project settings deny editing `chol.toml` and `.claude/settings.json`. Propose changes to them; the user makes them.
 

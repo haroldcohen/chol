@@ -62,7 +62,7 @@ if [[ "$VCS_PROVIDER" == "github" ]]; then
 fi
 
 if chol_sandbox_exists; then
-  chol_die "sandbox '${SANDBOX}' already exists. Attach with 'chol run', or 'chol rm' to recreate it."
+  chol_die "sandbox '${SANDBOX}' already exists. Attach with 'chol run', or 'chol destroy' to recreate it."
 fi
 
 [[ -f "${PROJECT_DIR}/.claude/settings.json" ]] \

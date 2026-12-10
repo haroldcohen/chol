@@ -155,12 +155,12 @@ The image, tools, mounts and secrets still need a recreate (below).
 
 ## Remove or recreate the sandbox
 
-Always remove it with `chol rm`, not `sbx rm`: it backs up Claude's memory and history
+Always remove it with `chol destroy`, not `sbx rm`: it backs up Claude's memory and history
 (`~/.claude`, without credentials or skills) to `~/.local/share/sbx-memory/<project>/`
 first, and aborts if the backup fails. `chol create` restores the latest backup.
 
 ```bash
-chol rm
+chol destroy
 chol create
 ```
 
