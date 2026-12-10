@@ -4,12 +4,16 @@ The project's ``.claude/settings.json`` must contain at least everything from th
 reference REQUIRED_JSON (the config's merged settings, written by the chol
 commands with `render_config.py query claude-required`): every allow/ask/deny
 rule, and the same value for every other setting.
-``.claude/settings.local.json`` must not re-enable bypass (YOLO) mode.
+Neither ``.claude/settings.json`` nor ``.claude/settings.local.json`` may hold a
+forbidden setting from FORBIDDEN_JSON (`render_config.py query claude-forbidden`):
+a key of `keys` (dotted, e.g. env.ANTHROPIC_BASE_URL) whatever its value, or a
+value listed under `values` (a forbidden value, or a forbidden list entry).
+``.claude/settings.local.json`` must not turn off disableBypassPermissionsMode.
 
 Always run in isolated mode, so nothing is imported from the (sandbox-writable)
 project folder:
 
-    python3 -I check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON
+    python3 -I check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON --forbidden FORBIDDEN_JSON
 
 Requires Python 3.10+. Standard library only.
 """
@@ -71,6 +75,7 @@ class SettingsPaths:
     """Where the reference and the project's settings live."""
 
     required: Path
+    forbidden: Path
     settings: Path
     local: Path
 
@@ -80,6 +85,7 @@ class SettingsDocuments:
     """The parsed content of the files in SettingsPaths."""
 
     required: Json
+    forbidden: Json
     settings: Json
     local: Json
 
@@ -99,10 +105,11 @@ class SettingsError(Exception):
 # --- Input (the only impure part, besides main) -------------------------------
 
 
-def settings_paths(project_root: Path, required: Path) -> SettingsPaths:
-    """The reference, and the project's settings files under project_root."""
+def settings_paths(project_root: Path, required: Path, forbidden: Path) -> SettingsPaths:
+    """The references, and the project's settings files under project_root."""
     return SettingsPaths(
         required=required,
+        forbidden=forbidden,
         settings=project_root / ".claude" / "settings.json",
         local=project_root / ".claude" / "settings.local.json",
     )
@@ -128,6 +135,7 @@ def load_documents(paths: SettingsPaths) -> SettingsDocuments:
     """Read the reference, the project's settings and its optional local settings."""
     return SettingsDocuments(
         required=read_json(paths.required),
+        forbidden=read_json(paths.forbidden),
         settings=read_json(paths.settings),
         local=read_optional_json(paths.local),
     )
@@ -207,7 +215,6 @@ class ForbiddenOverride:
 
 FORBIDDEN_LOCAL_OVERRIDES: tuple[ForbiddenOverride, ...] = (
     ForbiddenOverride("disableBypassPermissionsMode", lambda value: value != "disable", 'must stay "disable"'),
-    ForbiddenOverride("defaultMode", lambda value: value == "bypassPermissions", 'must not be "bypassPermissions"'),
 )
 
 
@@ -227,24 +234,86 @@ def bypass_override_violations(local_path: Path, local_settings: Json) -> Violat
     )
 
 
+# --- Forbidden settings (pure) -------------------------------------------------
+
+MISSING = object()
+
+
+def value_at(document: Json, dotted: str) -> object:
+    """The value at a dotted key path (env.ANTHROPIC_BASE_URL), or MISSING."""
+    return reduce(
+        lambda node, key: node.get(key, MISSING) if isinstance(node, dict) else MISSING, dotted.split("."), document
+    )
+
+
+def forbidden_value_paths(table: Json, location: str = "") -> tuple[tuple[str, list[Json]], ...]:
+    """The (dotted key, forbidden values) leaves of the `values` table."""
+    if not isinstance(table, dict):
+        return ()
+    return tuple(
+        chain.from_iterable(
+            forbidden_value_paths(value, child_location(location, key))
+            if isinstance(value, dict)
+            else ((child_location(location, key), value if isinstance(value, list) else [value]),)
+            for key, value in table.items()
+        )
+    )
+
+
+def same_value(first: object, second: object) -> bool:
+    """Equal and of the same type (true is not 1)."""
+    return type(first) is type(second) and first == second
+
+
+def forbidden_hits(value: object, forbidden_values: Sequence[Json]) -> tuple[Json, ...]:
+    """The forbidden values a setting holds: itself, or its list items."""
+    if value is MISSING:
+        return ()
+    items = value if isinstance(value, list) else (value,)
+    return tuple(item for item in items if any(same_value(item, banned) for banned in forbidden_values))
+
+
+def forbidden_violations(path: Path, settings: Json, forbidden: Json) -> Violations:
+    """Forbidden keys and values present in one settings document."""
+    table = forbidden if isinstance(forbidden, dict) else {}
+    keys = table.get("keys", [])
+    key_violations = tuple(
+        Violation(f"{path} {key}", "forbidden setting")
+        for key in (keys if isinstance(keys, list) else [])
+        if isinstance(key, str) and value_at(settings, key) is not MISSING
+    )
+    value_violations = tuple(
+        Violation(f"{path} {location}", f"{json.dumps(hit)} is forbidden")
+        for location, banned in forbidden_value_paths(table.get("values", {}))
+        for hit in forbidden_hits(value_at(settings, location), banned)
+    )
+    return key_violations + value_violations
+
+
 # --- Check pipeline (pure once documents are loaded) ---------------------------
 
 
 def collect_violations(paths: SettingsPaths, documents: SettingsDocuments) -> Violations:
-    """All unmet requirements plus forbidden local overrides."""
-    return unmet_requirements(documents.required, documents.settings) + bypass_override_violations(
-        paths.local, documents.local
+    """Unmet requirements, forbidden settings in both files, and forbidden local overrides."""
+    return (
+        unmet_requirements(documents.required, documents.settings)
+        + forbidden_violations(paths.settings, documents.settings, documents.forbidden)
+        + forbidden_violations(paths.local, documents.local, documents.forbidden)
+        + bypass_override_violations(paths.local, documents.local)
     )
 
 
 def render_report(paths: SettingsPaths, violations: Violations) -> Report:
     """Turn violations into a printable report."""
     if not violations:
-        return Report(passed=True, text=f"OK    {paths.settings} contains the required sandbox settings")
+        return Report(
+            passed=True, text=f"OK    {paths.settings} contains the required sandbox settings, none forbidden"
+        )
     lines = (
-        f"ERROR: {paths.settings} does not contain the required sandbox settings:",
+        f"ERROR: the project's Claude settings break the sandbox settings ({paths.settings.parent}):",
         *(f"  - {violation}" for violation in violations),
-        "Add the missing entries listed above ('chol settings' prints the required settings).",
+        "Add the missing entries and remove the forbidden ones listed above"
+        " ('chol settings' prints the settings to use).",
     )
     return Report(passed=False, text="\n".join(lines))
 
@@ -265,11 +334,12 @@ def check_settings(paths: SettingsPaths) -> Report:
 def main(argv: Sequence[str]) -> int:
     """Run the check and return the process exit code."""
     arguments = tuple(argv[1:])
-    if len(arguments) != 3 or arguments[1] != "--required":
-        print("usage: check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON", file=sys.stderr)
+    if len(arguments) != 5 or arguments[1] != "--required" or arguments[3] != "--forbidden":
+        usage = "usage: check_claude_settings.py PROJECT_ROOT --required REQUIRED_JSON --forbidden FORBIDDEN_JSON"
+        print(usage, file=sys.stderr)
         return 2
     try:
-        report = check_settings(settings_paths(Path(arguments[0]), Path(arguments[2])))
+        report = check_settings(settings_paths(Path(arguments[0]), Path(arguments[2]), Path(arguments[4])))
     except SettingsError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

@@ -36,7 +36,7 @@ python3 -I src/lib/render_config.py name chol.toml
 
 # Query one value list of the merged, checked config (NUL-terminated entries, read with
 # mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, network-rules, tools,
-# networks-not-denied, or claude-settings / claude-required (JSON).
+# networks-not-denied, or claude-settings / claude-required / claude-forbidden (JSON).
 python3 -I src/lib/render_config.py query network-rules CONFIG.toml [CONFIG_PATH_IN_PROJECT]
 
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs and registers

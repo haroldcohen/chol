@@ -118,12 +118,14 @@ chol_smart_warnings() {
   } >&2
 }
 
-# Check the project's .claude/settings.json against the config's required settings.
+# Check the project's .claude/settings.json against the config's required and forbidden settings.
 chol_check_settings() {
-  local required status=0
+  local required forbidden status=0
   required="$(chol_query_file claude-required)" || exit 1
-  python3 -I "${CHOL_CHECKERS}/check_claude_settings.py" "$(chol_project_root)" --required "$required" || status=$?
-  rm -f "$required"
+  forbidden="$(chol_query_file claude-forbidden)" || { rm -f "$required"; exit 1; }
+  python3 -I "${CHOL_CHECKERS}/check_claude_settings.py" "$(chol_project_root)" \
+    --required "$required" --forbidden "$forbidden" || status=$?
+  rm -f "$required" "$forbidden"
   return "$status"
 }
 

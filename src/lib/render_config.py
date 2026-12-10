@@ -53,6 +53,7 @@ every key left out is reported as a warning.
     claude-settings      the .claude/settings.json to write: required and recommended settings
                          (JSON, not NUL-separated)
     claude-required      the settings .claude/settings.json must contain (JSON), for the check
+    claude-forbidden     [forbidden] of share/claude-settings.toml (JSON: keys, values), for the check
 
 `kit` (called by chol create) writes the sbx kit into the existing, empty
 KIT_DIR: <project>.yaml with the tool images pinned by digest (`docker buildx
@@ -2005,6 +2006,7 @@ JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
         ),
     ),
     "claude-required": lambda loaded: render_claude_settings(loaded.claude_policy.required, loaded.config.claude),
+    "claude-forbidden": lambda loaded: json.dumps(loaded.claude_policy.forbidden, indent=2) + "\n",
 }
 QUERY_KEYS = (*QUERIES, *JSON_QUERIES)
 
