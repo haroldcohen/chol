@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Chol (formerly Sandman; the repo is still sandman-mvp) is a CLI, `chol`, that creates and manages a locked-down Docker Sandbox (`sbx`) for running Claude Code or Codex on a single project: a microVM with default-deny networking, one read-write mount (the project), and credentials kept on the host. One config file, `chol.toml` at the project root, drives it.
+Chol (formerly Sandman) is a CLI, `chol`, that creates and manages a locked-down Docker Sandbox (`sbx`) for running Claude Code or Codex on a single project: a microVM with default-deny networking, one read-write mount (the project), and credentials kept on the host. One config file, `chol.toml` at the project root, drives it.
 
 This repo is the beta/MVP. Features will be added gradually, and the code will move step by step toward a cleaner version (a PyPI package later). Expect rough edges.
 
@@ -32,7 +32,7 @@ src/bin/chol rm    [--config FILE]   # backs up ~/.claude to ~/.local/share/sbx-
 src/bin/chol version                 # src/VERSION
 
 # Validate a config and print its project name (no network, safe inside the sandbox)
-python3 -I src/lib/render_config.py name sandman.toml
+python3 -I src/lib/render_config.py name chol.toml
 
 # Query one value list of the merged, checked config (NUL-terminated entries, read with
 # mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, network-rules, tools,
@@ -40,7 +40,7 @@ python3 -I src/lib/render_config.py name sandman.toml
 python3 -I src/lib/render_config.py query network-rules CONFIG.toml [CONFIG_PATH_IN_PROJECT]
 
 # Check network values (hosts, IP ranges, URLs, HTTP paths) of configs and registers
-python3 -I src/lib/check_network_rules.py config src/lib/policy.base.toml src/lib/tools.toml sandman.toml
+python3 -I src/lib/check_network_rules.py config src/lib/policy.base.toml src/lib/tools.toml chol.toml
 python3 -I src/lib/check_network_rules.py register src/lib/smart_registers/safe_websearch/topics/*.toml src/lib/smart_registers/networks/*.toml
 ```
 
@@ -70,12 +70,10 @@ Always run Python with `-I`, as the scripts do.
 
 `render_config.py` uses a functional style: small pure functions that return `Parsed` values carrying a list of problems, combined with `merge_*`/`combine`/`pipe`. Errors are collected, not raised. Keep to that style and to the standard library.
 
-**Self-hosting.** This repo runs in a sandbox it generated, still from the old kit generator (removed from `src/`):
-- `sandman.toml` (root) is this project's config.
-- The root `scripts/`, `.sbx/` and `.claude/settings.json` are that old kit's rendered output. They define the sandbox Claude runs in, until the user switches this repo to `chol` on the host (`chol rm`/`chol create`, then remove the old kit files).
+**Self-hosting.** This repo runs in a sandbox made by `chol` itself: `chol.toml` (root) is this project's config, and `.claude/settings.json` is the output of `chol settings`. The kit lives on the host (`~/.local/share/chol/kits/chol/`), outside the project.
 
-So a change to `src/` does not reach the live sandbox until the user recreates it on the host.
+A change to `src/` does not reach the live sandbox until the user runs it on the host: `chol apply` for network rules, `chol rm` + `chol create` for anything else (image, tools, mounts, secrets).
 
-Project settings deny editing `scripts/**`, `.sbx/**` and `.claude/settings.json` at the root. Change `src/` instead.
+Project settings deny editing `chol.toml` and `.claude/settings.json`. Propose changes to them; the user makes them.
 
 `README.md` is the end-user guide (install, project setup, create/run/plan/apply/remove).

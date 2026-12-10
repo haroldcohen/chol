@@ -5,10 +5,10 @@
 # Everything else is optional. Unknown keys are rejected. Variables, replaced as
 # plain text (never evaluated): "$PROJECT" (project name); with provider "github",
 
-# Sandbox name and folder names (.sbx/<name>/).
+# Sandbox name, also the kit folder name (~/.local/share/chol/kits/<name>/ on the host).
 # Lowercase letters, digits, '.', '_' or '-'.
 [project]
-name = "sandman-example"
+name = "chol-example"
 
 # Version control.
 #   provider = "github": chol create checks that origin is this repository and
@@ -18,7 +18,7 @@ name = "sandman-example"
 #   provider = "none": no git at all (remove [project.agents.claude.git] then).
 [project.vcs]
 provider = "github"
-url = "git@github.com:owner/sandman-example.git"
+url = "git@github.com:owner/chol-example.git"
 
 # Tools installed in the sandbox (catalog: lib/tools.toml). Requirements and the
 # network rules each tool needs are added automatically: uv (always installed)

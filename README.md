@@ -20,7 +20,7 @@ Formerly Sandman. Beta: expect rough edges.
 ## Install (once per machine)
 
 ```bash
-git clone https://github.com/haroldcohen/sandman-mvp.git ~/apps/chol
+git clone https://github.com/haroldcohen/chol.git ~/apps/chol
 cd ~/apps/chol
 ./install.sh                 # links ~/.local/bin/chol to src/bin/chol
 chol version
