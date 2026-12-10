@@ -177,6 +177,7 @@ config does not deny (tunnels, request catchers, cloud metadata...).
 chol check network config chol.toml   # network values of a config
 chol check settings                   # .claude/settings.json (and .local) against the config
 chol verify                           # boundary checks from the host
+chol log                              # recent network requests: what was allowed or blocked
 ```
 
 ## Day-to-day sbx commands
@@ -185,7 +186,6 @@ chol verify                           # boundary checks from the host
 sbx ls                                    # list sandboxes
 sbx                                       # interactive dashboard
 sbx policy ls <project> --wide | less -S
-sbx policy log <project>                  # what was allowed or blocked
 sbx exec <project> -- bash                # shell inside the sandbox
 sbx stop <project>                        # pause, keeps login and state
 ```

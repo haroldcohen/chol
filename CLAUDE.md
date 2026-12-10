@@ -28,6 +28,7 @@ src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_s
 src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, host only
 src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift, attaches (sbx run), host only
 src/bin/chol verify [--config FILE]  # boundary checks from the host, host only
+src/bin/chol log   [--config FILE]   # recent network requests, allowed or blocked (sbx policy log), host only
 src/bin/chol rm    [--config FILE]   # backs up ~/.claude to ~/.local/share/sbx-memory/<project>/, removes the sandbox, host only
 src/bin/chol version                 # src/VERSION
 

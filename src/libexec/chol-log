@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# chol log [--config FILE]: show the sandbox's recent network requests (host, rule,
+# reason, last seen): what was allowed or blocked. Reads only. Runs on the host (needs sbx).
+# Config: --config FILE, or chol.toml at the project root (git repository).
+set -euo pipefail
+
+CHOL_USAGE="chol log [--config FILE]"
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+
+chol_parse_config_args "$@"
+chol_load_config
+chol_require_sbx
+chol_sandbox_exists || chol_die "no sandbox '${CHOL_SANDBOX}': run chol create first."
+exec sbx policy log "$CHOL_SANDBOX"
