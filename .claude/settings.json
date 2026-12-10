@@ -70,7 +70,8 @@
       "Read(~/.ollama/id_*)",
       "Read(~/.bash_history)",
       "Read(~/.zsh_history)",
-      "mcp__pycharm__execute_terminal_command"
+      "mcp__pycharm__execute_terminal_command",
+      "Edit(./chol.toml)"
     ],
     "disableBypassPermissionsMode": "disable"
   }

@@ -1,0 +1,90 @@
+# Chol config of this project (chol.toml at the project root).
+# Rules are added on top of the base (src/lib/policy.base.toml and
+# src/share/claude-settings.json): nothing here can remove or override a base rule.
+# Unknown keys are rejected. Variables, replaced as plain text (never evaluated):
+# "$PROJECT" (project name); with provider "github", "$OWNER" and "$REPO".
+
+# Sandbox name. Lowercase letters, digits, '.', '_' or '-'.
+[project]
+name = "chol"
+
+# Version control. chol create checks that origin is this repository and asks for a
+# token scoped to it. Generated automatically: git fetch/push on this repository
+# only, and a DELETE deny on api.github.com.
+[project.vcs]
+provider = "github"
+url = "git@github.com:haroldcohen/chol.git"
+
+# Tools installed in the sandbox (catalog: src/lib/tools.toml), with their network rules.
+[project.tools]
+install = ["go", "gitleaks", "pre-commit", "osv-scanner"]
+
+# Git identity of the agent's commits, set inside the sandbox only.
+[project.agents.claude.git]
+name = "Harold Cohen (Claude Sandbox)"
+email = "claude.sandbox@harold-cohen.com"
+
+# Claude Code permission rules, added to the required .claude/settings.json.
+# A rule may appear in only one of allow / ask / deny, base included.
+[project.agents.claude.permissions]
+allow = []
+ask = []
+deny = []
+
+# Groups of hosts and IP ranges to deny (src/lib/smart_registers/networks/).
+[smart.networks]
+tunnels = "deny"
+request-catchers = "deny"
+oast = "deny"
+paste-file-drops = "deny"
+chat-webhooks = "deny"
+dns-over-https = "deny"
+cloud-metadata-endpoint = "deny"
+host-internals = "deny"
+private-networks = "deny"
+
+# Host rules. allow: explicit host names only. deny: wildcards allowed.
+[policy.network.hosts]
+allow = [
+ "api.anthropic.com",
+]
+deny = []
+
+# HTTP rules. Keys are methods: any, get, head, options, delete, put, post, patch,
+# 3p (put+post+patch), 3pd (put+post+patch+delete).
+[policy.network.http.rules.allow]
+get = [
+ {host = "api.github.com:443"},
+ {host = "registry.npmjs.org:443"},
+ # Claude Code updates: Anthropic's bucket only, download only
+ {host = "storage.googleapis.com:443", path = "/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/**"},
+ {host = "downloads.claude.ai:443"},
+ # Go module downloads
+ {host = "storage.googleapis.com:443", path = "/proxy-golang-org-prod/**"},
+ # Docker Sandboxes documentation
+ {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
+]
+head = [
+ {host = "api.github.com:443"},
+ {host = "registry.npmjs.org:443"},
+ {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
+]
+post = [
+ {host = "api.github.com:443", path = "/graphql"},
+]
+# REST writes limited to this repository
+3p = [
+ {host = "api.github.com:443", path = "/repos/$OWNER/$REPO/**"},
+]
+
+[policy.network.http.rules.deny]
+any = [
+ {host = "api.github.com", path = "/gists/**"},
+ {host = "discord.com", path = "/api/webhooks/**"},
+]
+
+# IP rules. deny always wins. Private ranges and public DNS resolvers come from
+# [smart.networks] above.
+[policy.network.ip]
+allow = []
+deny = []
