@@ -40,9 +40,10 @@ Prerequisites:
 
 1. Write `chol.toml` at the project root, starting from `src/config.example.toml`.
 2. Claude settings: `chol settings > .claude/settings.json` for a new project.
-   With existing settings, keep them, but they must contain everything `chol settings`
-   prints: `chol check settings` lists what is missing, and `chol create` and
-   `chol run` refuse to start until it passes.
+   With existing settings, keep them, but they must contain Chol's required settings
+   and none of its forbidden ones (see [Claude settings](#claude-settings)):
+   `chol check settings` lists what is wrong, and `chol create` and `chol run`
+   refuse to start until it passes.
 3. GitHub (`[project.vcs] provider = "github"`):
    - the project is a git repository whose `origin` is the configured repository
      (`origin` can stay on SSH: inside the sandbox, git rewrites it to HTTPS);
@@ -98,6 +99,34 @@ Claude runs with permission prompts: bypass mode (YOLO) is disabled in
 To copy text from Claude to the host, hold Shift while selecting (terminal copy), or
 use a terminal that supports OSC 52 (kitty, WezTerm, foot, Alacritty).
 
+## Claude settings
+
+`src/share/claude-settings.toml` sorts the settings of `.claude/settings.json` into
+three levels:
+
+- **required**: must be present with the same value (deny rules for secrets and git
+  remotes, bypass mode disabled, no claude.ai session link in commits). Rules in
+  `[project.agents.claude.permissions]` of `chol.toml` are required too.
+- **recommended**: printed by `chol settings`, not checked (read-only git commands,
+  git commit and push in `allow`).
+- **forbidden**: must not appear in `.claude/settings.json` or
+  `.claude/settings.local.json`: commands that supply credentials (`apiKeyHelper`...),
+  environment variables that redirect API traffic or hold credentials, bypass mode,
+  `allow` rules for every command (`Bash`, `Bash(*)`), auto-approval of every MCP
+  server in `.mcp.json`.
+
+A rule in `chol.toml` in another list than a recommended one replaces it. To keep git
+commit and push behind a prompt:
+
+```toml
+[project.agents.claude.permissions]
+ask = ["Bash(git commit:*)", "Bash(git push:*)"]
+```
+
+Required rules can't be overridden, and forbidden ones are rejected in `chol.toml` too.
+Run `chol settings` again after changing the permissions, and update
+`.claude/settings.json` (the agent can't edit it).
+
 ## Change the network rules
 
 Edit `chol.toml`, then:
@@ -135,7 +164,7 @@ config does not deny (tunnels, request catchers, cloud metadata...).
 
 ```bash
 chol check network config chol.toml   # network values of a config
-chol check settings                   # .claude/settings.json against the config
+chol check settings                   # .claude/settings.json (and .local) against the config
 chol verify                           # boundary checks from the host
 ```
 

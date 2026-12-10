@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# chol settings [--config FILE]: print the Claude settings the config requires
-# (the base settings merged with the config's permissions), as JSON.
+# chol settings [--config FILE]: print the Claude settings to use, as JSON: the required
+# and recommended settings of share/claude-settings.toml merged with the config's permissions.
 # New project: chol settings > .claude/settings.json
-# Existing settings: merge them in by hand; chol check settings lists what is missing.
+# Existing settings: merge them in by hand; chol check settings lists what is missing or forbidden.
 set -euo pipefail
 
 CHOL_USAGE="chol settings [--config FILE]"

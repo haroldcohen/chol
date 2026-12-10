@@ -28,8 +28,8 @@ case "$kind" in
     exec python3 -I "${CHECKERS}/check_network_rules.py" "$@"
     ;;
   settings)
-    # .claude/settings.json of the project (git repository of the current folder)
-    # against the config's merged settings
+    # .claude/settings.json (and settings.local.json) of the project (git repository of the
+    # current folder): the config's required settings present, forbidden ones absent
     # shellcheck source=../lib/chol.sh
     source "${CHOL_ROOT}/lib/chol.sh"
     CHOL_USAGE="chol check settings [--config FILE]"

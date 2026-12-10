@@ -67,7 +67,7 @@ fi
 
 [[ -f "${PROJECT_DIR}/.claude/settings.json" ]] \
   || chol_die "no .claude/settings.json in ${PROJECT_DIR}: create it with 'chol settings > .claude/settings.json'."
-chol_check_settings || chol_die "fix .claude/settings.json first ('chol settings' prints the required settings)."
+chol_check_settings || chol_die "fix .claude/settings.json first ('chol settings' prints the settings to use)."
 rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 chol_smart_warnings
