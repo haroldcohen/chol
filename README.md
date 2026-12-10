@@ -149,3 +149,10 @@ sbx policy log <project>                  # what was allowed or blocked
 sbx exec <project> -- bash                # shell inside the sandbox
 sbx stop <project>                        # pause, keeps login and state
 ```
+
+## License
+
+Chol is licensed under the [Apache License 2.0](LICENSE). If you redistribute it,
+modified or not, keep the [NOTICE](NOTICE) file and the copyright notices.
+"Chol" is the project's name: forks may not use it in a way that suggests they
+are Chol or are endorsed by it (section 6 of the license).
