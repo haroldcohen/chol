@@ -26,6 +26,31 @@ and checked from the host.
 
 Beta: expect rough edges.
 
+## Spoof-proof network rules
+
+**A network rule that looks right is not always right.** `gіthub.com` can hide a
+Cyrillic `і`, and `2130706433` is `127.0.0.1` in disguise. Chol checks every host,
+IP range, URL and HTTP path it allows or denies against **25 spoofing and injection
+patterns**, and refuses to touch the sandbox if one matches. A few of them:
+
+| Attack | Example | Caught as |
+|---|---|---|
+| Homoglyph | `gіthub.com` (Cyrillic `і`) | possible homoglyph |
+| Invisible character | `git\u200bhub.com` (zero-width space) | invisible character |
+| Shell injection | `github.com;curl`, `$(id).com` | shell metacharacter or command substitution |
+| Obfuscated IP | `0x7f.1`, `2130706433` | obfuscated IP address |
+| Path traversal | `/../etc`, `/%252e%252e/x` | path traversal, encoded or not |
+| Multiple encoding | `%252e` (`.` encoded twice) | multiple percent-encoding |
+
+**Safe web search, checked too.** `[smart.safe-websearch]` lets the agent browse
+curated sites by topic (read-only GET and HEAD rules). The register behind it goes
+through the same checks: when it is used, like any other rule, and in CI, where the
+`security` workflow checks every topic file a push or pull request changes.
+
+```bash
+chol check network config chol.toml   # run the checks on a config yourself
+```
+
 ---
 
 ## Install (once per machine)
@@ -168,10 +193,10 @@ Old backups are never deleted automatically.
 
 ## Checks
 
-Every command checks the network rules before using them, and stops if a host, IP
-range or path looks unsafe (homoglyph, injection, obfuscated IP...). `chol create`,
-`chol run` and `chol apply` also print, in red, the `[smart.networks]` groups the
-config does not deny (tunnels, request catchers, cloud metadata...).
+Every command checks the network rules before using them, and stops if one looks
+spoofed (see [Spoof-proof network rules](#spoof-proof-network-rules)).
+`chol create`, `chol run` and `chol apply` also print, in red, the `[smart.networks]`
+groups the config does not deny (tunnels, request catchers, cloud metadata...).
 
 ```bash
 chol check network config chol.toml   # network values of a config
