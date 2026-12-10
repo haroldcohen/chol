@@ -56,8 +56,8 @@ chol check network config chol.toml   # run the checks on a config yourself
 ## Install (once per machine)
 
 ```bash
-git clone https://github.com/haroldcohen/chol.git ~/apps/chol
-cd ~/apps/chol
+git clone https://github.com/haroldcohen/chol.git
+cd chol
 ./install.sh                 # links ~/.local/bin/chol to src/bin/chol
 chol version
 ```
