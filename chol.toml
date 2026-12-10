@@ -63,11 +63,14 @@ get = [
  {host = "storage.googleapis.com:443", path = "/proxy-golang-org-prod/**"},
  # Docker Sandboxes documentation
  {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
+ # Claude Code documentation
+ {host = "code.claude.com:443", path = "/docs/**"},
 ]
 head = [
  {host = "api.github.com:443"},
  {host = "registry.npmjs.org:443"},
  {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
+ {host = "code.claude.com:443", path = "/docs/**"},
 ]
 post = [
  {host = "api.github.com:443", path = "/graphql"},
