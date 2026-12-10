@@ -24,7 +24,7 @@ in line; a recreate rebuilds everything else from the same file. The agent can r
 the policy that confines it, but never edit it: the file is protected in the sandbox
 and checked from the host.
 
-Formerly Sandman. Beta: expect rough edges.
+Beta: expect rough edges.
 
 ---
 
