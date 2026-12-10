@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/chol-logo.svg" alt="Chol logo" width="200">
+</p>
+
 # Chol
 
 *Chol* (חול) is Hebrew for **sand**, as in sandbox. It is also the name of a mythical
