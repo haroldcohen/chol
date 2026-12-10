@@ -10,7 +10,9 @@ merged result is rejected if:
 - an allowed IP or range lies inside a denied range;
 - the same HTTP rule is both allowed and denied;
 - the same Claude permission rule is in more than one of allow / ask / deny
-  (recommended rules of share/claude-settings.toml included).
+  (required rules of share/claude-settings.toml included; a recommended rule in
+  another list than a config rule is dropped instead);
+- a Claude permission rule is forbidden by share/claude-settings.toml.
 
 Variables in any string value (base and config) are replaced as plain text, never
 evaluated: "$PROJECT" (project name) and, with provider "github", "$OWNER" and
@@ -1637,24 +1639,90 @@ def claude_policy_problems(document: Table) -> tuple[str, ...]:
     if unknown or not_tables:
         return unknown + not_tables
     required, recommended = document.get("required", {}), document.get("recommended", {})
-    return (
+    forbidden = document.get("forbidden", {})
+    structure = (
         permission_shape_problems("required", required)
         + permission_shape_problems("recommended", recommended)
-        + forbidden_problems(document.get("forbidden", {}))
-        + merged_tables(recommended, required)[1]
+        + forbidden_problems(forbidden)
+    )
+    if structure:
+        return structure
+    both = merge_claude(claude_permissions_of(required), claude_permissions_of(recommended))
+    return (
+        merged_tables(recommended, required)[1]
+        + tuple(f"permissions: {problem.message}" for problem in permission_conflicts(both))
+        + forbidden_overlaps("required", required, forbidden)
+        + forbidden_overlaps("recommended", recommended, forbidden)
     )
 
 
-def recommended_conflicts(required: ClaudePermissions, recommended: ClaudePermissions) -> Problems:
-    """A recommended rule in another list than the same required rule (base or project) is a conflict."""
-    required_lists = {"allow": required.allow, "ask": required.ask, "deny": required.deny}
-    recommended_lists = {"allow": recommended.allow, "ask": recommended.ask, "deny": recommended.deny}
+MISSING = object()
+
+
+def value_at(table: Table, dotted: str) -> Any:
+    """The value at a dotted key path (env.ANTHROPIC_BASE_URL), or MISSING."""
+    return reduce(
+        lambda node, key: node.get(key, MISSING) if isinstance(node, Mapping) else MISSING, dotted.split("."), table
+    )
+
+
+def forbidden_value_paths(table: Table, location: str = "") -> tuple[tuple[str, list[Any]], ...]:
+    """The (dotted key, forbidden values) leaves of [forbidden.values]."""
+    return flatten(
+        forbidden_value_paths(value, child_location(location, key))
+        if isinstance(value, Mapping)
+        else ((child_location(location, key), value),)
+        for key, value in table.items()
+    )
+
+
+def same_value(first: Any, second: Any) -> bool:
+    """Equal and of the same type (true is not 1)."""
+    return type(first) is type(second) and first == second
+
+
+def forbidden_hits(value: Any, forbidden_values: Sequence[Any]) -> tuple[Any, ...]:
+    """The forbidden values a setting holds: itself, or its list items."""
+    if value is MISSING:
+        return ()
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return tuple(item for item in items if any(same_value(item, banned) for banned in forbidden_values))
+
+
+def forbidden_overlaps(level: str, settings: Table, forbidden: Table) -> tuple[str, ...]:
+    """Entries of a level of Chol's own file that its [forbidden] section bans."""
+    keys = tuple(
+        f"{level}.{key}: forbidden key" for key in forbidden.get("keys", []) if value_at(settings, key) is not MISSING
+    )
+    values = tuple(
+        f"{level}.{path}: {json.dumps(hit)} is forbidden"
+        for path, banned in forbidden_value_paths(forbidden.get("values", {}))
+        for hit in forbidden_hits(value_at(settings, path), banned)
+    )
+    return keys + values
+
+
+def forbidden_permission_problems(claude: ClaudePermissions, forbidden: Table) -> Problems:
+    """Merged permission rules (config included) that share/claude-settings.toml forbids."""
+    lists = {"allow": claude.allow, "ask": claude.ask, "deny": claude.deny}
     return tuple(
-        Problem("merged config", "claude permissions", f"{rule!r} is in {kept} and in the recommended {other}")
-        for kept, other in product(PERMISSION_LISTS, PERMISSION_LISTS)
-        if kept != other
-        for rule in recommended_lists[other]
-        if rule in required_lists[kept]
+        Problem("merged config", f"claude permissions.{name}", f"{rule!r} is forbidden (share/claude-settings.toml)")
+        for name in PERMISSION_LISTS
+        for rule in forbidden_hits(lists[name], forbidden_list(forbidden, name))
+    )
+
+
+def forbidden_list(forbidden: Table, name: str) -> Sequence[Any]:
+    """The forbidden rules of one permission list ([forbidden.values] permissions.<name>)."""
+    values = value_at(forbidden.get("values", {}), f"permissions.{name}")
+    return values if isinstance(values, list) else ()
+
+
+def kept_recommended(required: ClaudePermissions, recommended: ClaudePermissions) -> ClaudePermissions:
+    """Recommended rules not already in a required list: a required or config rule in another list wins."""
+    taken = set(chain(required.allow, required.ask, required.deny))
+    return ClaudePermissions(
+        *(tuple(rule for rule in getattr(recommended, name) if rule not in taken) for name in PERMISSION_LISTS)
     )
 
 
@@ -1863,7 +1931,7 @@ def load_project(  # pylint: disable=too-many-locals
     smart = SmartRegisters(Websearch(register, bundles), groups)
     guard = config_guard(config_project_path)
     parsed = load_config(base, config, variables, claude_policy.required, catalog, smart, guard)
-    recommended = recommended_conflicts(parsed.config.claude, claude_permissions_of(claude_policy.recommended))
+    forbidden = forbidden_permission_problems(parsed.config.claude, claude_policy.forbidden)
     problems = (
         catalog_problems
         + register_problems
@@ -1871,7 +1939,7 @@ def load_project(  # pylint: disable=too-many-locals
         + group_problems
         + variable_problems
         + parsed.problems
-        + recommended
+        + forbidden
     )
     if problems:
         return None, problems
@@ -1931,7 +1999,10 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
 JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     "claude-settings": lambda loaded: render_claude_settings(
         policy_settings(loaded.claude_policy),
-        merge_claude(loaded.config.claude, claude_permissions_of(loaded.claude_policy.recommended)),
+        merge_claude(
+            loaded.config.claude,
+            kept_recommended(loaded.config.claude, claude_permissions_of(loaded.claude_policy.recommended)),
+        ),
     ),
     "claude-required": lambda loaded: render_claude_settings(loaded.claude_policy.required, loaded.config.claude),
 }

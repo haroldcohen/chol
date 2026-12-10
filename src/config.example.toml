@@ -35,9 +35,12 @@ email = "noreply@anthropic.com"
 
 # Claude Code permission rules, added to the required .claude/settings.json
 # (printed by chol settings, checked by chol check settings, run and create).
-# A rule may appear in only one of allow / ask / deny, base included.
+# A rule may appear in only one of allow / ask / deny, required base rules
+# included. A rule here replaces a recommended base rule in another list, e.g.
+# ask = ["Bash(git commit:*)"] keeps commits in ask (recommended: allow).
 # allow: scoped rules only, e.g. "Bash(make test:*)" or "mcp__server__tool";
-#        no bare tool ("Bash"), no catch-all ("Bash(*)").
+#        no bare tool ("Bash"), no catch-all ("Bash(*)"). Rules forbidden by
+#        share/claude-settings.toml are rejected.
 [project.agents.claude.permissions]
 allow = []
 ask = []

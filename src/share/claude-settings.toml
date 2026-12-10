@@ -7,7 +7,9 @@
 #              settings.local.json): `keys` are forbidden whatever their value,
 #              `values` lists the forbidden values or list entries of a key.
 #
-# [project.agents.claude.permissions] in a config adds required rules.
+# [project.agents.claude.permissions] in a config adds required rules; a rule
+# there in another list than a recommended rule replaces it. Required or
+# recommended entries that are also forbidden are an error.
 
 [required]
 attribution.sessionUrl = false
