@@ -22,8 +22,9 @@ url = "git@github.com:owner/chol-example.git"
 
 # Tools installed in the sandbox (catalog: lib/tools.toml). Requirements and the
 # network rules each tool needs are added automatically: uv (always installed)
-# brings PyPI, go brings proxy.golang.org / sum.golang.org, pre-commit brings
-# fetch-only GitHub access for hook repos, osv-scanner brings api.osv.dev.
+# brings PyPI, go brings proxy.golang.org / sum.golang.org, node brings the npm
+# registry (download only), pre-commit brings fetch-only GitHub access for hook
+# repos, osv-scanner brings api.osv.dev.
 [project.tools]
 install = ["go", "gitleaks", "pre-commit", "osv-scanner"]
 

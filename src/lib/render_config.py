@@ -74,7 +74,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial, reduce
 from itertools import chain, product
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypeAlias, TypeVar
 
 T = TypeVar("T")
@@ -126,7 +126,7 @@ GO_MODULE_VERSION = re.compile(r"[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@v[0-9][A-Za-z0-9
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # The config's path inside the project, as written into a Claude deny rule
 CONFIG_PROJECT_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-TOOL_KEYS = ("image", "copy", "uv_tool", "go_install", "requires", "command", "network")
+TOOL_KEYS = ("image", "copy", "links", "uv_tool", "go_install", "requires", "command", "network")
 # smart.safe-websearch: topics of the register of sites an agent may read
 TOPIC_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 TOPIC_SEPARATOR = "::"
@@ -960,12 +960,21 @@ class CopyStep:
 
 
 @dataclass(frozen=True)
+class LinkStep:
+    """A symbolic link created in the kit (COPY follows a symlink given as a single file)."""
+
+    target: str
+    link: str
+
+
+@dataclass(frozen=True)
 class Tool:
     """One catalog entry and how to install it."""
 
     name: str
     image: str | None = None
     copies: tuple[CopyStep, ...] = ()
+    links: tuple[LinkStep, ...] = ()
     uv_tool: str | None = None
     go_install: str | None = None
     command: str | None = None
@@ -994,6 +1003,27 @@ def copy_step_problems(entry: Any, context: Context) -> Problems:
     )
 
 
+def clean_absolute_path_problems(value: Any, context: Context) -> Problems:
+    """An absolute path with no "." or ".." segment (it ends up in a RUN line of the kit)."""
+    problems = pattern_problems(value, ABSOLUTE_PATH, "absolute path", context)
+    if problems:
+        return problems
+    if any(segment in (".", "..") for segment in value.split("/")):
+        return context.problem(f"no . or .. segment allowed: {value!r}")
+    return ()
+
+
+def link_step_problems(entry: Any, context: Context) -> Problems:
+    """A { target = "/abs", to = "/abs" } entry."""
+    if not isinstance(entry, Mapping):
+        return context.problem('must be a table like { target = "/path", to = "/path" }')
+    return (
+        unknown_keys(entry, ("target", "to"), context)
+        + clean_absolute_path_problems(entry.get("target"), context.at("target"))
+        + clean_absolute_path_problems(entry.get("to"), context.at("to"))
+    )
+
+
 def install_method_problems(entry: Table, context: Context) -> Problems:
     """Exactly one install method, each with valid values."""
     methods = tuple(key for key in ("image", "uv_tool", "go_install") if key in entry)
@@ -1001,14 +1031,17 @@ def install_method_problems(entry: Table, context: Context) -> Problems:
         return context.problem("needs exactly one of image (+ copy), uv_tool, go_install")
     if methods == ("image",):
         copies, copies_problems = child_list(entry, "copy", context)
+        links, links_problems = child_list(entry, "links", context)
         return (
             pattern_problems(entry["image"], IMAGE_REFERENCE, "image (registry/name:tag)", context.at("image"))
             + copies_problems
             + (context.at("copy").problem("image tools need at least one copy step") if not copies else ())
             + flatten(copy_step_problems(c, context.at("copy").at(i)) for i, c in enumerate(copies))
+            + links_problems
+            + flatten(link_step_problems(link, context.at("links").at(i)) for i, link in enumerate(links))
         )
-    if "copy" in entry:
-        return context.at("copy").problem("copy only applies to image tools")
+    if "copy" in entry or "links" in entry:
+        return context.problem("copy and links only apply to image tools")
     if methods == ("uv_tool",):
         return pattern_problems(entry["uv_tool"], UV_TOOL_SPEC, "uv tool spec (name==version)", context.at("uv_tool"))
     return pattern_problems(entry["go_install"], GO_MODULE_VERSION, "go module@vX.Y.Z", context.at("go_install"))
@@ -1039,10 +1072,12 @@ def tool_entry_problems(name: str, entry: Any, context: Context) -> Problems:
 def tool_of(name: str, entry: Table, network: NetworkPolicy) -> Tool:
     """A Tool from a valid catalog entry."""
     copies = tuple(CopyStep(c["from"], c["to"]) for c in entry.get("copy", ()))
+    links = tuple(LinkStep(link["target"], link["to"]) for link in entry.get("links", ()))
     return Tool(
         name=name,
         image=entry.get("image"),
         copies=copies,
+        links=links,
         uv_tool=entry.get("uv_tool"),
         go_install=entry.get("go_install"),
         command=entry.get("command"),
@@ -1749,16 +1784,37 @@ def stage_name(tool: Tool) -> str:
     return f"tool-{tool.name}"
 
 
+LINKS_ROOT = "/chol-links"
+
+
+def links_stage(tool: Tool) -> tuple[str, ...]:
+    """A stage on the tool's image making its symlinks under LINKS_ROOT (needs sh, mkdir, ln there).
+
+    Paths are checked absolute paths without . or .. segments ([A-Za-z0-9._-] only), and
+    still passed after `--`, so none can be read as an option."""
+    if not tool.links:
+        return ()
+    commands = " && ".join(
+        f"mkdir -p -- {LINKS_ROOT}{PurePosixPath(step.link).parent} && ln -s -- {step.target} {LINKS_ROOT}{step.link}"
+        for step in tool.links
+    )
+    return (f"  FROM {stage_name(tool)} AS {stage_name(tool)}-links", f"  RUN {commands}")
+
+
 def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
     """The kit's `build:` block copying image tools, or "" if there is none."""
     pinned = tuple(images)
     if not pinned:
         return ""
     stages = (f"  FROM {tool.image}@{digest} AS {stage_name(tool)}" for tool, digest in pinned)
+    link_stages = chain.from_iterable(links_stage(tool) for tool, _ in pinned)
     copies = (
         f"  COPY --from={stage_name(tool)} {step.source} {step.target}" for tool, _ in pinned for step in tool.copies
     )
-    return "\n".join(("build: |", "  # syntax=docker/dockerfile:1", *stages, "  FROM scratch", *copies))
+    link_copies = (f"  COPY --from={stage_name(tool)}-links {LINKS_ROOT}/ /" for tool, _ in pinned if tool.links)
+    return "\n".join(
+        ("build: |", "  # syntax=docker/dockerfile:1", *stages, *link_stages, "  FROM scratch", *copies, *link_copies)
+    )
 
 
 def replace_marker(text: str, marker: str, block: str) -> str:

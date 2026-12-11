@@ -4,10 +4,15 @@
 #
 # Each tool uses exactly one install method:
 #   image + copy  binaries copied from an official image into the kit (no network
-#                 needed in the sandbox). Only self-contained binaries.
+#                 needed in the sandbox). Only self-contained binaries, or folders
+#                 copied whole. A symlink given as a single file is followed (its
+#                 target's content is copied): recreate it with links.
 #   uv_tool       `uv tool install <spec>` inside the sandbox (chol create).
 #   go_install    `go install <module@version>` inside the sandbox (chol create).
 # Optional:
+#   links         image tools only: symlinks made in the kit, { target = "/abs",
+#                 to = "/abs" }, absolute paths without . or .. (made by sh/ln in
+#                 the tool's image, which needs them).
 #   requires      other tools installed first (and added automatically).
 #   command       executable checked on PATH after an in-sandbox install.
 #   [tools.<name>.network]  HTTP allow rules the tool needs at run time, same
@@ -47,6 +52,24 @@ get = [
   { host = "proxy.golang.org:443" },
   { host = "sum.golang.org:443" },
 ]
+
+# Node.js and npm. The image matches the sandbox's Debian 13 (glibc). The npm and
+# npx commands are symlinks in the image, so they are recreated with links.
+[tools.node]
+image = "node:24-trixie-slim"
+copy = [
+  { from = "/usr/local/bin/node", to = "/usr/local/bin/node" },
+  { from = "/usr/local/lib/node_modules/npm", to = "/usr/local/lib/node_modules/npm" },
+]
+links = [
+  { target = "/usr/local/lib/node_modules/npm/bin/npm-cli.js", to = "/usr/local/bin/npm" },
+  { target = "/usr/local/lib/node_modules/npm/bin/npx-cli.js", to = "/usr/local/bin/npx" },
+]
+
+# npm installs packages from the npm registry (download only).
+[tools.node.network]
+get = [{ host = "registry.npmjs.org:443" }]
+head = [{ host = "registry.npmjs.org:443" }]
 
 [tools.gitleaks]
 image = "ghcr.io/gitleaks/gitleaks:v8.28.0"
