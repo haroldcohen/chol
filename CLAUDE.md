@@ -30,6 +30,7 @@ src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift
 src/bin/chol verify [--config FILE]  # boundary checks from the host, host only
 src/bin/chol log   [--config FILE]   # recent network requests, allowed or blocked (sbx policy log), host only
 src/bin/chol policy [--config FILE]  # active network rules (sbx policy ls --wide, in less -S on a terminal), host only
+src/bin/chol import [--config FILE] [--sessions] [--force]  # packs the host's ~/.claude/projects/<folder>/memory (+ transcripts) as a backup chol create restores, host only
 src/bin/chol destroy [--config FILE] # backs up ~/.claude to ~/.local/share/sbx-memory/<project>/, removes the sandbox, host only
 src/bin/chol version                 # src/VERSION
 

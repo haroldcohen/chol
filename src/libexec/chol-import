@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# chol import [--config FILE] [--sessions] [--force]: bring the Claude memory of a project
+# used outside chol into its next sandbox. Packs the host's ~/.claude/projects/<folder>/
+# memory (with --sessions, the session transcripts too) as a backup that `chol create`
+# restores, in the same format as `chol destroy`'s. Runs on the host, before `chol create`.
+#
+# Only this project's folder is packed: no credentials, settings or other projects.
+# Only regular files and folders: a symlink or other file type stops the import.
+set -euo pipefail
+
+CHOL_USAGE="chol import [--config FILE] [--sessions] [--force]"
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+
+SESSIONS=0
+FORCE=0
+config_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --sessions) SESSIONS=1; shift ;;
+    --force)    FORCE=1; shift ;;
+    -h | --help) echo "usage: ${CHOL_USAGE}"; exit 0 ;;
+    --config)   [[ $# -ge 2 ]] || chol_die "--config needs a file"; config_args+=("$1" "$2"); shift 2 ;;
+    *)          config_args+=("$1"); shift ;;
+  esac
+done
+
+chol_parse_config_args ${config_args[@]+"${config_args[@]}"}
+chol_load_config
+chol_require_config_in_project
+chol_require_sbx
+
+PROJECT_DIR="$(chol_project_root)"
+BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+# Claude's folder name for a project: its path with every character other than
+# an ASCII letter or digit replaced by '-' (/home/me/my.app -> -home-me-my-app).
+claude_folder_name() {
+  local LC_ALL=C
+  echo "${1//[^a-zA-Z0-9]/-}"
+}
+FOLDER="$(claude_folder_name "$PROJECT_DIR")"
+SOURCE="${CLAUDE_DIR}/projects/${FOLDER}"
+
+# --- Preconditions --------------------------------------------------------
+if chol_sandbox_exists; then
+  chol_die "sandbox '${CHOL_SANDBOX}' already exists: its memory is the live one. chol destroy backs it up, chol create restores it."
+fi
+[[ -d "$SOURCE" ]] || chol_die "no Claude folder for ${PROJECT_DIR}: ${SOURCE} not found. Run Claude in the project on the host first, or check CLAUDE_CONFIG_DIR."
+if [[ "$SESSIONS" == 1 ]]; then
+  PART="$SOURCE"
+  WHAT="memory and session transcripts"
+else
+  PART="${SOURCE}/memory"
+  WHAT="memory"
+  [[ -d "$PART" ]] || chol_die "no memory for this project: ${PART} not found (use --sessions to import the session transcripts)."
+fi
+
+existing="$(ls -1 "$BACKUP_DIR"/claude-*.tgz 2>/dev/null | sort | tail -n 1 || true)"
+if [[ -n "$existing" && "$FORCE" != 1 ]]; then
+  chol_die "a backup already exists: ${existing}. chol create restores the newest one only: use --force to put the import in its place."
+fi
+
+odd="$(find "$PART" ! -type f ! -type d -print -quit)"
+[[ -z "$odd" ]] || chol_die "not a regular file or folder: ${odd}. Nothing imported."
+
+# --- Pack -----------------------------------------------------------------
+# Staged as .claude/projects/<folder>/... so that `tar -xzf -C "$HOME"` in the sandbox
+# puts it where Claude looks (the project is mounted at the same path).
+umask 077
+stage="$(mktemp -d "${TMPDIR:-/tmp}/chol-import.XXXXXX")"
+partial=""
+trap 'rm -rf "$stage"; [[ -z "$partial" ]] || rm -f "$partial"' EXIT
+
+mkdir -p "${stage}/.claude/projects/${FOLDER}"
+if [[ "$SESSIONS" == 1 ]]; then
+  cp -R "${PART}/." "${stage}/.claude/projects/${FOLDER}/"
+else
+  cp -R "$PART" "${stage}/.claude/projects/${FOLDER}/memory"
+fi
+files="$(find "${stage}/.claude" -type f | wc -l | tr -d ' ')"
+[[ "$files" -gt 0 ]] || chol_die "nothing to import in ${PART}."
+
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+backup="${BACKUP_DIR}/claude-$(date +%Y%m%d-%H%M%S).tgz"
+partial="${backup}.partial"
+tar -czf "$partial" -C "$stage" .claude || chol_die "could not write ${backup}."
+chmod 600 "$partial"
+mv "$partial" "$backup"
+partial=""
+
+echo "== Imported the ${WHAT} of ${PROJECT_DIR}"
+echo "   from  ${PART}"
+echo "   to    ${backup} (${files} files, $(du -h "$backup" | cut -f1))"
+[[ "$SESSIONS" == 1 ]] && echo "   The transcripts hold everything those sessions saw: they are now copied into the sandbox."
+echo "Next: chol create"

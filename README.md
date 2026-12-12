@@ -88,6 +88,20 @@ Prerequisites:
    - no global GitHub secret (`sbx secret ls -g`; remove one with `sbx secret rm -g github`).
 4. Optional sandbox environment variables in `.sbx/<project>/env` (`KEY=value` per
    line, no secrets). Read at creation: recreate the sandbox after changing it.
+5. Already used Claude on this project outside a sandbox? Bring its memory along,
+   before `chol create`:
+
+   ```bash
+   chol import              # memory only (~/.claude/projects/<folder>/memory)
+   chol import --sessions   # also the session transcripts, to resume old conversations
+   ```
+
+   Packs only this project's folder of the host's `~/.claude` (no credentials, settings
+   or other projects) as a backup in `~/.local/share/sbx-memory/<project>/`, which
+   `chol create` restores. Transcripts hold everything those sessions saw (file
+   contents, command output, pasted text): import them only if you need them. It
+   refuses if the sandbox exists, or if a backup is already there (`--force` puts the
+   import in its place: `chol create` restores the newest backup only).
 
 The agent can't edit the config (`Edit(./chol.toml)` is denied in the required Claude
 settings): config changes are yours to make, on the host.
