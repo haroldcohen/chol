@@ -41,3 +41,4 @@ echo "   saved ${backup}"
 echo "== Stopping and removing sandbox '${CHOL_SANDBOX}'"
 sbx stop "$CHOL_SANDBOX" || chol_die "could not stop the sandbox: not removed (backup kept)."
 sbx rm "$CHOL_SANDBOX"
+chol_build_forget

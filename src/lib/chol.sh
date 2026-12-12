@@ -147,3 +147,82 @@ chol_require_sbx() {
 chol_sandbox_exists() {
   sbx ls | grep -q "^${CHOL_SANDBOX} "
 }
+
+# --- Build record: what chol create fixed in the sandbox ---------------------------
+# Kept on the host, outside the project (the agent can't change it). chol plan, apply
+# and run compare it with the config: tools, version control, git identity, kit
+# templates and the .sbx/<project>/env file need a recreate, not chol apply.
+
+chol_build_record() {
+  echo "${XDG_DATA_HOME:-$HOME/.local/share}/chol/builds/${CHOL_PROJECT}.state"
+}
+
+# Print the current build entries (NUL-terminated): the build query, plus the env file.
+chol_build_entries() {
+  local env_file digest
+  chol_query build || return 1
+  env_file="$(chol_project_root)/.sbx/${CHOL_PROJECT}/env"
+  if [[ -f "$env_file" ]]; then
+    digest="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:16])' "$env_file")" \
+      || return 1
+    printf 'env file: sha256:%s\0' "$digest"
+  else
+    printf 'env file: none\0'
+  fi
+}
+
+# Record the current build entries (chol create, once the sandbox is ready).
+chol_build_save() {
+  local record tmp
+  record="$(chol_build_record)"
+  mkdir -p "$(dirname "$record")"
+  chmod 700 "$(dirname "$record")"
+  tmp="$(mktemp "${record}.XXXXXX")"
+  chol_build_entries > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"
+  mv "$tmp" "$record"
+}
+
+chol_build_forget() {
+  rm -f "$(chol_build_record)"
+}
+
+# Compare the recorded build with the config's. Prints the differences
+# ("- recorded", "+ config"). Returns 0 same, 2 different, 3 no record, 1 error.
+chol_build_drift() {
+  local record entry
+  local -a recorded current
+  local -A in_recorded=() in_current=()
+  record="$(chol_build_record)"
+  [[ -f "$record" ]] || return 3
+  mapfile -d '' -t recorded < "$record"
+  mapfile -d '' -t current < <(chol_build_entries) || true
+  (( ${#current[@]} )) || return 1
+  for entry in ${recorded[@]+"${recorded[@]}"}; do in_recorded["$entry"]=1; done
+  for entry in "${current[@]}"; do in_current["$entry"]=1; done
+  local status=0
+  for entry in ${recorded[@]+"${recorded[@]}"}; do
+    [[ -n "${in_current["$entry"]+x}" ]] || { echo "- ${entry}"; status=2; }
+  done
+  for entry in "${current[@]}"; do
+    [[ -n "${in_recorded["$entry"]+x}" ]] || { echo "+ ${entry}"; status=2; }
+  done
+  return "$status"
+}
+
+# Report the build drift for plan and apply (stdout). Returns 2 if a recreate is needed.
+chol_build_report() {
+  local diff status=0
+  diff="$(chol_build_drift)" || status=$?
+  case "$status" in
+    0) echo "Build in sync: tools, version control and kit match the config." ;;
+    2) echo "Recreate needed (chol destroy, then chol create): the sandbox was built from another config."
+       echo "$diff"
+       echo "chol apply changes network rules only." ;;
+    3) echo "Build not recorded: sandbox '${CHOL_SANDBOX}' was created before chol tracked it."
+       echo "Recreate it (chol destroy, then chol create) to detect tool and kit changes."
+       status=0 ;;
+    *) echo "Could not compare the sandbox's build with the config." >&2; status=1 ;;
+  esac
+  return "$status"
+}

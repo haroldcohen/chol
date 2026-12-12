@@ -24,9 +24,9 @@ src/bin/chol check settings [--config FILE]   # .claude/settings.json (+ setting
 src/bin/chol settings [--config FILE]         # prints the .claude/settings.json to use (required + recommended)
 src/bin/chol setup                            # sbx host settings, once per machine (restarts the sbx daemon), host only
 src/bin/chol create [--config FILE] [--agent claude|codex]  # kit, sandbox, token, git, memory, rules, tools, verify; host only
-src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), host only
-src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, host only
-src/bin/chol run   [--config FILE]   # checks settings and rules, warns on drift, attaches (sbx run), host only
+src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), and the build record vs the config, host only
+src/bin/chol apply [--config FILE]   # shows the plan, confirms, applies, checks again, reports build drift (exit 2), host only
+src/bin/chol run   [--config FILE]   # checks settings and rules, warns on rule or build drift, attaches (sbx run), host only
 src/bin/chol verify [--config FILE]  # boundary checks from the host, host only
 src/bin/chol log   [--config FILE]   # recent network requests, allowed or blocked (sbx policy log), host only
 src/bin/chol policy [--config FILE]  # active network rules (sbx policy ls --wide, in less -S on a terminal), host only
@@ -38,7 +38,7 @@ src/bin/chol version                 # src/VERSION
 python3 -I src/lib/render_config.py name chol.toml
 
 # Query one value list of the merged, checked config (NUL-terminated entries, read with
-# mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, network-rules, tools,
+# mapfile -d ''): project, allow-hosts, deny-hosts, http-rules, network-rules, tools, build,
 # networks-not-denied, or claude-settings / claude-required / claude-forbidden (JSON).
 python3 -I src/lib/render_config.py query network-rules CONFIG.toml [CONFIG_PATH_IN_PROJECT]
 
@@ -66,6 +66,8 @@ Always run Python with `-I`, as the scripts do.
 `[smart.networks]` denies groups of hosts and IP ranges by key (`tunnels = "deny"`; `"deny"` is the only value). The groups live in `src/lib/smart_registers/networks/`, one file per key (`[networks.<key>]` with `description`, `hosts`, `ips`): hosts go to the host deny rules, IP ranges to the IP deny rules, so the usual conflict checks apply. An unknown key fails the config. A register key a config leaves out is reported as a red warning by `chol create`, `chol run` and `chol apply` (`query networks-not-denied`). The example config denies every key.
 
 **Sandbox state** (`lib/sbx_state.py`, host only): compares the live network rules (`sbx policy ls <sandbox> --json`, read every time, no state file) with the desired rules, like `terraform plan`/`apply`. Only editable local rules scoped to the sandbox are managed; others are listed and left alone. Comparison is normalized (lowercase hosts, IPs as CIDR, `/**` for no path, `:443` ignored on HTTP hosts; `sbx` stores a `--method ANY` rule without `methods`, with the action `http:request:*`, read back as `ANY`); `sbx` commands use the value as given. Apply order keeps the sandbox closed: new deny rules, removals (allow rules first), then re-added and allow rules; `sbx` refuses a rule identical to an existing one. `--yes` (only with `--rules`, used by `chol create` on the sandbox it just made) skips the confirmation. Network rules only; the image, tools, mounts and secrets need a recreate.
+
+**Build record** (`chol_build_*` in `lib/chol.sh`): `chol create` saves, once the sandbox is ready, what it fixed at creation (`render_config.py query build`: tools with their copy/link steps, vcs, git identity, a digest of the kit templates; plus a digest of `.sbx/<project>/env`) to `~/.local/share/chol/builds/<project>.state` (host, NUL-separated). `chol plan`/`apply` print the differences as a "recreate needed" list, `chol run` warns; `chol destroy` and a new `chol create` remove it. Image digests are not compared: a moved tag is not drift.
 
 **Kit.** `chol create` generates the sbx kit (`render_config.py kit`: `<project>.yaml` with tool images pinned by digest, `<project>-context.md`) on the host in `~/.local/share/chol/kits/<project>/`, outside the project, so the agent can't change it.
 

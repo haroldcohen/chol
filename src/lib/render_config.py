@@ -50,6 +50,8 @@ every key left out is reported as a warning.
     network-rules        all of the above: decision|host, decision|host|METHOD|path
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
+    build                what chol create fixes in the sandbox (tools, vcs, git identity, kit
+                         templates), readable entries: a change needs a recreate
     claude-settings      the .claude/settings.json to write: required and recommended settings
                          (JSON, not NUL-separated)
     claude-required      the settings .claude/settings.json must contain (JSON), for the check
@@ -64,6 +66,7 @@ Requires Python 3.11+ (tomllib). Standard library only.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -2042,6 +2045,47 @@ def project_entries(project: ProjectSettings, name: str) -> tuple[str, ...]:
     )
 
 
+def tool_build_entries(tool: Tool) -> tuple[str, ...]:
+    """What the sandbox gets of a tool at creation: install method, copied paths and links."""
+    if tool.image:
+        method = f"image {tool.image}"
+    elif tool.uv_tool:
+        method = f"uv {tool.uv_tool}"
+    else:
+        method = f"go {tool.go_install or ''}"
+    command = f" (command {tool.command})" if tool.command and tool.command != tool.name else ""
+    return (
+        f"tool {tool.name}: {method}{command}",
+        *(f"tool {tool.name}: copy {step.source} -> {step.target}" for step in tool.copies),
+        *(f"tool {tool.name}: link {step.link} -> {step.target}" for step in tool.links),
+    )
+
+
+def short_digest(text: str) -> str:
+    """A short sha256 of text, to tell two versions of a file apart."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, ...]:
+    """Everything fixed when the sandbox is created (chol create), one readable entry each:
+    the tools, the version control and git identity, and the kit templates. A change in
+    any of them needs a recreate (chol destroy + chol create), not chol apply."""
+    project = loaded.config.project
+    github = project.vcs_provider == "github"
+    repository = project.repository.url if github and project.repository else ""
+    return (
+        *chain.from_iterable(map(tool_build_entries, resolved_tools(loaded.catalog, loaded.config.tools))),
+        f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
+        *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
+        f"kit templates: {short_digest(''.join(kit_templates))}",
+    )
+
+
+def kit_templates() -> tuple[str, ...]:
+    """The kit template files, as text."""
+    return (read_text(KIT_TEMPLATE / "kit.yaml"), read_text(KIT_TEMPLATE / "context.md"))
+
+
 QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "project": lambda loaded: project_entries(loaded.config.project, loaded.name),
     "allow-hosts": lambda loaded: tuple(chain(loaded.config.network.allow_hosts, loaded.config.network.allow_networks)),
@@ -2052,6 +2096,7 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "networks-not-denied": lambda loaded: tuple(
         f"{group.name}|{group.description}" for group in networks_not_denied(loaded.groups, loaded.config)
     ),
+    "build": lambda loaded: build_entries(loaded, kit_templates()),
 }
 JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     "claude-settings": lambda loaded: render_claude_settings(

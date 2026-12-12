@@ -27,6 +27,14 @@ case "$status" in
   2) echo "WARNING: the sandbox's network rules differ from ${CHOL_CONFIG}: see 'chol plan', fix with 'chol apply'." >&2 ;;
   *) echo "WARNING: could not compare the sandbox's network rules with the config ('chol plan' for details)." >&2 ;;
 esac
+status=0
+chol_build_drift >/dev/null 2>&1 || status=$?
+case "$status" in
+  0) ;;
+  2) echo "WARNING: the sandbox was built from another config (tools, version control, kit or env file): see 'chol plan', fix with 'chol destroy' then 'chol create'." >&2 ;;
+  3) echo "NOTE: the sandbox's build is not recorded (created before chol tracked it): recreate it to detect tool changes." >&2 ;;
+  *) echo "WARNING: could not compare the sandbox's build with the config ('chol plan' for details)." >&2 ;;
+esac
 
 rm -f "$rules"
 trap - EXIT

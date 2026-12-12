@@ -190,7 +190,19 @@ Only this sandbox's own local rules are managed: global, org and kit rules are l
 never changed. A rule added by hand with `sbx policy` is removed by `chol apply`.
 `chol run` warns when the live rules differ from the config.
 
-The image, tools, mounts and secrets still need a recreate (below).
+The image, tools, mounts and secrets still need a recreate (below). `chol create`
+records what it built the sandbox from (tools, version control and git identity, kit,
+`.sbx/<project>/env`), on the host in `~/.local/share/chol/builds/<project>.state`.
+`chol plan` and `chol apply` compare it with the config and list what only a recreate
+changes; `chol run` warns:
+
+```
+Recreate needed (chol destroy, then chol create): the sandbox was built from another config.
++ tool node: image node:24-trixie-slim
+```
+
+A sandbox created before this record existed is reported as not recorded: recreate it
+once to start tracking.
 
 ## Remove or recreate the sandbox
 
