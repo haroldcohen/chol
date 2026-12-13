@@ -1,14 +1,19 @@
 # Register of smart.dev-kits: language "javascript" (Node.js and npm).
 # A config enables it with:
 #   [smart.dev-kits.javascript]
-#   version = "24"     # Node.js of the project: "24", "24.11" or "24.11.1", required
+#   runtime = "node"   # the runtime of the project, required (deno and bun to come)
+#   version = "24"     # its version: for node "24", "24.11" or "24.11.1", required
 #
-# Keys: see python.toml, plus:
+# [javascript] holds no interpreter: each [javascript.runtimes.<name>] is one, a part
+# with the keys of python.toml's [python], and the config chooses one. Keys, plus:
 #   mounts    project folders the sandbox replaces with sandbox-only folders
 #             (bind mounts made by a kit lifecycle hook, share/kit/mounts.py): the
 #             sandbox's packages never reach the host, the host's never reach the sandbox.
 
 [javascript]
+description = "JavaScript and TypeScript: a runtime and its package manager"
+
+[javascript.runtimes.node]
 description = "Node.js and npm (official node image, Debian trixie like the sandbox)"
 image = "node:$VERSION-trixie-slim"
 version = '[0-9]+(\.[0-9]+){0,2}'
@@ -33,6 +38,6 @@ context = [
 ]
 
 # npm ships with Node.js, so the npm registry comes with the interpreter (download only).
-[javascript.network]
+[javascript.runtimes.node.network]
 get = [{ host = "registry.npmjs.org:443" }]
 head = [{ host = "registry.npmjs.org:443" }]

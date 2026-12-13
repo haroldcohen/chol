@@ -124,6 +124,7 @@ version = "3.13"   # the project's Python, copied from the official python image
 uv = "0.9.0"       # uv, and PyPI (download only)
 
 [smart.dev-kits.javascript]
+runtime = "node"   # node for now; deno and bun to come
 version = "24"     # the project's Node.js and npm (official node image), and the npm registry (download only)
 ```
 

@@ -81,7 +81,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from itertools import chain, product
 from pathlib import Path, PurePosixPath
@@ -162,12 +162,16 @@ VERSION_VARIABLE = "$VERSION"
 DEV_KIT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 DEV_KIT_SAMPLE_VERSION = "0"
 DEV_KIT_PART_KEYS = ("description", "image", "version", "copy", "links", "network", "env", "context", "mounts")
-DEV_KIT_LANGUAGE_KEYS = (*DEV_KIT_PART_KEYS, "registry")
+DEV_KIT_LANGUAGE_KEYS = (*DEV_KIT_PART_KEYS, "registry", "runtimes")
+# A language with runtimes (javascript: node...) has no interpreter of its own: its table
+# holds only these keys, and a config names one runtime.
+DEV_KIT_RUNTIME_LANGUAGE_KEYS = ("description", "registry", "runtimes")
+DEV_KIT_CONFIG_RUNTIME = "runtime"
 DEV_KIT_CONFIG_VERSION = "version"
 DEV_KIT_REQUIREMENT = re.compile(r"dev-kits\.(?P<language>[a-z0-9][a-z0-9-]*)\.(?P<component>[a-z0-9][a-z0-9-]*)")
 MOVED_TOOLS: Mapping[str, str] = {
     "uv": '[smart.dev-kits.python] version = "3.X" and uv = "X.Y.Z"',
-    "node": '[smart.dev-kits.javascript] version = "24"',
+    "node": '[smart.dev-kits.javascript] runtime = "node" and version = "24"',
 }
 # A folder of the project replaced, in the sandbox only, by a sandbox-only folder: a relative
 # path of plain names (no leading dot, so no "..", ".git" or absolute path).
@@ -306,11 +310,13 @@ class SandboxConfig:
 
 @dataclass(frozen=True)
 class DevKitChoice:
-    """A [smart.dev-kits] value: a language's version (component "") or a component's."""
+    """A [smart.dev-kits] value: a language's version (component "", with its runtime if the
+    language has runtimes) or a component's."""
 
     language: str
     component: str
     version: str
+    runtime: str = ""
 
 
 @dataclass(frozen=True)
@@ -368,12 +374,14 @@ class DevKitPart:
 
 @dataclass(frozen=True)
 class DevKit:
-    """A smart.dev-kits language: its interpreter, its components and its public registry."""
+    """A smart.dev-kits language: its interpreter (or its runtimes, one chosen by the config),
+    its components and its public registry."""
 
     language: str
-    interpreter: DevKitPart
+    interpreter: DevKitPart | None
     components: Mapping[str, DevKitPart]
     registry: NetworkPolicy
+    runtimes: Mapping[str, DevKitPart] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -854,29 +862,44 @@ def dev_kit_choice_problems(value: Any, context: Context) -> Problems:
     return context.problem(f"invalid version {value!r}: digits and dots, like \"3.13\" or \"0.9.0\"")
 
 
+def dev_kit_runtime_problems(value: Any, context: Context) -> Problems:
+    """runtime = "<name>": a register runtime name (checked against the register later)."""
+    if isinstance(value, str) and TOOL_NAME.fullmatch(value):
+        return ()
+    return context.problem(f"invalid runtime {value!r}: lowercase letters, digits and '-', like \"node\"")
+
+
 def parse_dev_kit_language(language: str, table: Any, context: Context) -> Parsed:
-    """[smart.dev-kits.<language>]: version = "X.Y" (required), <component> = "version"."""
+    """[smart.dev-kits.<language>]: version = "X.Y" (required), runtime = "<name>" (for a
+    language with runtimes), <component> = "version"."""
     if not TOOL_NAME.fullmatch(language):
         return only_problems(context.problem(f"invalid language {language!r}: lowercase letters, digits and '-'"))
     if not isinstance(table, Mapping):
         return only_problems(context.problem("must be a table"))
+    runtime_problems = (
+        dev_kit_runtime_problems(table[DEV_KIT_CONFIG_RUNTIME], context.at(DEV_KIT_CONFIG_RUNTIME))
+        if DEV_KIT_CONFIG_RUNTIME in table
+        else ()
+    )
+    runtime = table.get(DEV_KIT_CONFIG_RUNTIME, "") if not runtime_problems else ""
+    versions = {key: value for key, value in table.items() if key != DEV_KIT_CONFIG_RUNTIME}
     key_problems = tuple(
         context.at(key).problem(f"invalid component {key!r}: lowercase letters, digits and '-'")
         if not TOOL_NAME.fullmatch(key)
         else dev_kit_choice_problems(value, context.at(key))
-        for key, value in table.items()
+        for key, value in versions.items()
     )
     choices = tuple(
-        DevKitChoice(language, "" if key == DEV_KIT_CONFIG_VERSION else key, value)
-        for (key, value), problems in zip(table.items(), key_problems)
-        if not problems
+        DevKitChoice(language, "", value, runtime) if key == DEV_KIT_CONFIG_VERSION else DevKitChoice(language, key, value)
+        for (key, value), problems in zip(versions.items(), key_problems)
+        if not problems and not (key == DEV_KIT_CONFIG_VERSION and runtime_problems)
     )
     missing = (
         context.at(DEV_KIT_CONFIG_VERSION).problem(f"required: the {language} version")
         if DEV_KIT_CONFIG_VERSION not in table
         else ()
     )
-    return Parsed(SandboxConfig(dev_kits=choices), flatten(key_problems) + missing)
+    return Parsed(SandboxConfig(dev_kits=choices), runtime_problems + flatten(key_problems) + missing)
 
 
 def parse_smart_dev_kits(dev_kits: Table, context: Context) -> Parsed:
@@ -1687,6 +1710,25 @@ def parse_dev_kit_registry(language: Table, context: Context) -> Parsed:
     return Parsed(parsed.config, problems + parsed.problems)
 
 
+def parse_dev_kit_runtimes(language: Table, context: Context) -> tuple[Mapping[str, DevKitPart], Problems]:
+    """[<language>.runtimes.<name>]: the runtimes a config chooses from, each a register part.
+    A language with runtimes holds only description, registry and runtimes itself."""
+    if "runtimes" not in language:
+        return {}, ()
+    runtimes, table_problems = child_table(language, "runtimes", context)
+    own = unknown_keys(language, DEV_KIT_RUNTIME_LANGUAGE_KEYS, context)
+    description = language.get("description")
+    description_problems = context.at("description").problem("must be a string") if not isinstance(description, str) else ()
+    empty = context.at("runtimes").problem("at least one runtime") if not runtimes and not table_problems else ()
+    parsed = tuple(
+        (name, parse_dev_kit_component(name, entry, context.at("runtimes").at(name))) for name, entry in runtimes.items()
+    )
+    problems = table_problems + own + description_problems + empty + flatten(p for _, (_, p) in parsed)
+    if problems:
+        return {}, problems
+    return {name: part for name, (part, _) in parsed if part is not None}, ()
+
+
 def parse_dev_kit_file(source: str, language: str, document: Table) -> tuple[tuple[DevKit, ...], Problems]:
     """A dev-kits register file: holds [<its file name>], the language, with its components as sub-tables."""
     context = Context(source, "")
@@ -1703,7 +1745,12 @@ def parse_dev_kit_file(source: str, language: str, document: Table) -> tuple[tup
     if table_problems or others or missing:
         return (), table_problems + others + missing
     language_entry = {key: value for key, value in table.items() if key in DEV_KIT_LANGUAGE_KEYS}
-    interpreter, interpreter_problems = parse_dev_kit_part(language, language_entry, DEV_KIT_LANGUAGE_KEYS, table_ctx)
+    runtimes, runtime_problems = parse_dev_kit_runtimes(language_entry, table_ctx)
+    interpreter, interpreter_problems = (
+        (None, runtime_problems)
+        if "runtimes" in language_entry
+        else parse_dev_kit_part(language, language_entry, DEV_KIT_PART_KEYS + ("registry",), table_ctx)
+    )
     components = tuple(
         parse_dev_kit_component(name, entry, table_ctx.at(name))
         for name, entry in table.items()
@@ -1711,20 +1758,23 @@ def parse_dev_kit_file(source: str, language: str, document: Table) -> tuple[tup
     )
     registry = parse_dev_kit_registry(table, table_ctx)
     problems = interpreter_problems + flatten(p for _, p in components) + registry.problems
-    if problems or interpreter is None:
+    if problems:
         return (), problems
     kit = DevKit(
         language=language,
         interpreter=interpreter,
         components={part.name: part for part, _ in components if part is not None},
         registry=registry.config.network,
+        runtimes=runtimes,
     )
     return (kit,), ()
 
 
 def chosen_part(kit: DevKit, choice: DevKitChoice) -> DevKitPart | None:
     """The register part a [smart.dev-kits] value names (None: unknown component)."""
-    return kit.components.get(choice.component) if choice.component else kit.interpreter
+    if choice.component:
+        return kit.components.get(choice.component)
+    return kit.runtimes.get(choice.runtime) if kit.runtimes else kit.interpreter
 
 
 def dev_kit_choice_conflicts(kits: Mapping[str, DevKit], choice: DevKitChoice) -> Problems:
@@ -1733,6 +1783,14 @@ def dev_kit_choice_conflicts(kits: Mapping[str, DevKit], choice: DevKitChoice) -
     kit = kits.get(choice.language)
     if kit is None:
         return context.problem(f"unknown language {choice.language!r} (see lib/smart_registers/dev_kits/)")
+    runtimes = ", ".join(sorted(kit.runtimes))
+    runtime_context = Context("merged config", f"smart.dev-kits.{choice.language}.{DEV_KIT_CONFIG_RUNTIME}")
+    if not choice.component and kit.runtimes and not choice.runtime:
+        return runtime_context.problem(f"required: the {choice.language} runtime (known: {runtimes})")
+    if not choice.component and kit.runtimes and choice.runtime not in kit.runtimes:
+        return runtime_context.problem(f"unknown runtime {choice.runtime!r} (known: {runtimes})")
+    if not choice.component and choice.runtime and not kit.runtimes:
+        return runtime_context.problem(f"{choice.language} has no runtimes to choose from")
     part = chosen_part(kit, choice)
     if part is None:
         known = ", ".join(sorted(kit.components)) or "none"
