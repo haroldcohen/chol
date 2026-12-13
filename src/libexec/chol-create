@@ -72,10 +72,26 @@ rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 chol_smart_warnings
 
-# Optional sandbox environment variables (KEY=value per line, no secrets)
+# Sandbox environment variables: the dev-kits' (render_config.py query env, names
+# [A-Z_][A-Z0-9_]*), then the project's optional .sbx/<project>/env (KEY=value per
+# line, no secrets), which wins when both set the same name.
 ENV_FILE="${PROJECT_DIR}/.sbx/${CHOL_PROJECT}/env"
+env_query="$(chol_query_file env)" || exit 1
+mapfile -d '' -t kit_env < "$env_query"
+rm -f "$env_query"
+SANDBOX_ENV="$(mktemp "${TMPDIR:-/tmp}/chol-env.XXXXXX")"
+trap 'rm -f "$rules" "$SANDBOX_ENV"' EXIT
+for entry in ${kit_env[@]+"${kit_env[@]}"}; do
+  name="${entry%%=*}"
+  if [[ -f "$ENV_FILE" ]] && grep -q -- "^${name}=" "$ENV_FILE"; then
+    echo "   ${name}: kept from ${ENV_FILE}"
+    continue
+  fi
+  printf '%s\n' "$entry" >> "$SANDBOX_ENV"
+done
+[[ -f "$ENV_FILE" ]] && cat -- "$ENV_FILE" >> "$SANDBOX_ENV"
 ENV_ARGS=()
-[[ -f "$ENV_FILE" ]] && ENV_ARGS=(--env-file "$ENV_FILE")
+[[ -s "$SANDBOX_ENV" ]] && ENV_ARGS=(--env-file "$SANDBOX_ENV")
 
 # --- Kit: generated on the host, outside the project (the agent can't change it)
 echo "== Kit (${KIT_DIR})"
@@ -90,7 +106,7 @@ python3 -I "${CHOL_LIB}/render_config.py" kit "$CHOL_CONFIG" "$KIT_DIR" \
 CREATED=0
 DONE=0
 cleanup() {
-  rm -f "$rules"
+  rm -f "$rules" "$SANDBOX_ENV"
   if [[ "$CREATED" == 1 && "$DONE" == 0 ]]; then
     # sbx rm also deletes the sandbox's scoped secrets (asks for confirmation)
     echo "Setup failed: removing sandbox '${SANDBOX}'." >&2

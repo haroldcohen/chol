@@ -88,6 +88,7 @@ Prerequisites:
    - no global GitHub secret (`sbx secret ls -g`; remove one with `sbx secret rm -g github`).
 4. Optional sandbox environment variables in `.sbx/<project>/env` (`KEY=value` per
    line, no secrets). Read at creation: recreate the sandbox after changing it.
+   A variable set there wins over the same one from a dev-kit (below).
 5. Already used Claude on this project outside a sandbox? Bring its memory along,
    before `chol create`:
 
@@ -111,6 +112,26 @@ Every command finds the project from the current folder (the closest folder hold
 `plan` and `apply` refuse a config outside the project: it is shared with the team and
 protected from the agent only there. `create` prints the project folder it mounts
 read-write, and refuses `/` and your home folder.
+
+## Languages (dev-kits)
+
+`[smart.dev-kits]` installs a language and its tools, with the network rules they
+need and nothing more. Versions are pinned (no "latest"), images by digest.
+
+```toml
+[smart.dev-kits.python]
+version = "3.13"   # the project's Python, copied from the official python image
+uv = "0.9.0"       # uv, and PyPI (download only)
+```
+
+Your venv stays yours: the sandbox has its own, outside the project
+(`UV_PROJECT_ENVIRONMENT`), and never writes into `./.venv`. The two share
+`pyproject.toml` and `uv.lock`: when the agent adds a package, it asks you to run
+`uv sync` on the host. Keep `version` in line with the project's `.python-version`.
+
+A tool that needs a dev-kit says so: `pre-commit` needs `uv`, and the config is
+rejected until `[smart.dev-kits.python]` sets it. Only Python for now; more
+languages will follow. Changing a dev-kit needs a recreate (`chol plan` shows it).
 
 ## 1. Host settings (once per machine)
 
@@ -191,8 +212,8 @@ never changed. A rule added by hand with `sbx policy` is removed by `chol apply`
 `chol run` warns when the live rules differ from the config.
 
 The image, tools, mounts and secrets still need a recreate (below). `chol create`
-records what it built the sandbox from (tools, version control and git identity, kit,
-`.sbx/<project>/env`), on the host in `~/.local/share/chol/builds/<project>.state`.
+records what it built the sandbox from (tools and dev-kits, version control and git
+identity, kit, `.sbx/<project>/env`), on the host in `~/.local/share/chol/builds/<project>.state`.
 `chol plan` and `chol apply` compare it with the config and list what only a recreate
 changes; `chol run` warns:
 

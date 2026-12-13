@@ -1,0 +1,63 @@
+# Register of smart.dev-kits: language "python".
+# A config enables it with:
+#   [smart.dev-kits.python]
+#   version = "3.13"   # Python of the project (X.Y), required
+#   uv = "0.9.0"       # a package manager of this register and its version
+#
+# Language table [python]: the interpreter, copied from its official image.
+# Component tables [python.<name>]: package managers and other language tools.
+# Keys, as in lib/tools.toml (image + copy, links, network), plus:
+#   version   the accepted version format (regex, full match). The version given in
+#             the config replaces $VERSION, as plain text, in image, copy and links.
+#             Whatever the regex, a version is only ever digits and dots.
+#   env       environment variables of the sandbox ($PROJECT replaced as plain text).
+#   context   lines added to the agent's sandbox notes (share/kit/context.md).
+# [python.registry.network]: the public registry of the language, added when a
+# component of this register is enabled (download only).
+#
+# Images are resolved to a digest by chol create, so a tag here is pinned when the
+# sandbox is created. Only reference official sources.
+
+[python]
+description = "Python interpreter (official python image, Debian trixie like the sandbox)"
+image = "python:$VERSION-slim-trixie"
+version = '3\.[0-9]+'
+# The official build links python against ../lib (rpath): no ldconfig needed.
+# The runtime libraries it needs (libssl, libffi, libsqlite3...) are in the sandbox base.
+# python3 / python are not linked: /usr/bin/python3 stays the sandbox's own Python.
+copy = [
+  { from = "/usr/local/bin/python$VERSION", to = "/usr/local/bin/python$VERSION" },
+  { from = "/usr/local/lib/libpython$VERSION.so.1.0", to = "/usr/local/lib/libpython$VERSION.so.1.0" },
+  { from = "/usr/local/lib/python$VERSION", to = "/usr/local/lib/python$VERSION" },
+]
+context = [
+  "Python $VERSION is the project's Python (/usr/local/bin/python$VERSION). `python` and `python3` are the sandbox's own Python, not the project's: never use them for the project.",
+]
+
+[python.registry.network]
+get = [
+  { host = "pypi.org:443" },
+  { host = "files.pythonhosted.org:443" },
+]
+head = [
+  { host = "pypi.org:443" },
+  { host = "files.pythonhosted.org:443" },
+]
+
+[python.uv]
+description = "uv, Python package and project manager"
+image = "ghcr.io/astral-sh/uv:$VERSION"
+version = '[0-9]+\.[0-9]+\.[0-9]+'
+copy = [
+  { from = "/uv", to = "/usr/local/bin/uv" },
+  { from = "/uvx", to = "/usr/local/bin/uvx" },
+]
+# The sandbox venv lives outside the project: ./.venv is the user's venv on the host.
+# Python comes from the kit, never downloaded by uv.
+env = { UV_PROJECT_ENVIRONMENT = "/home/agent/.venvs/$PROJECT", UV_PYTHON_DOWNLOADS = "never" }
+context = [
+  "Use `uv` for everything: `uv sync`, `uv add <pkg>`, `uv run pytest`, `uv run python`.",
+  "Your venv is /home/agent/.venvs/$PROJECT, outside the project: `uv sync` creates it. Never create, change or install into `./.venv`: it is the user's venv on the host.",
+  "Never run `uv venv`, `python -m venv` or `pip install` in the project: they create or change `./.venv` (`uv venv` ignores UV_PROJECT_ENVIRONMENT).",
+  "After adding, removing or upgrading a package, tell the user to run `uv sync` on the host so their venv matches `uv.lock`.",
+]

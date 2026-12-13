@@ -3,10 +3,8 @@
 # "$PROJECT" is replaced by [project] name from the config.
 # GitHub rules (api.github.com, git fetch/push for the repository) are generated
 # only with [project.vcs] provider = "github"; tool rules come from lib/tools.toml.
-
-# Tools every sandbox gets (lib/tools.toml). A config can only add to this list.
-[project.tools]
-install = ["uv"]
+# No tool is installed by default: a config names its tools ([project.tools]) and
+# its languages ([smart.dev-kits]).
 
 [project.agents.claude.git]
 name = "Claude (sandbox)"

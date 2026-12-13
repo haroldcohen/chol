@@ -381,14 +381,17 @@ def site_values(entry: Any, source: str, location: str) -> tuple[Value, ...]:
 
 
 def register_values(node: Mapping[str, Any], source: str, location: str = "") -> tuple[Value, ...]:
-    """Every url and alias of a topic, every host and IP range of a group, and of the tables below."""
-    here = flatten(
-        site_values(entry, source, f"{location}.urls[{index}]") for index, entry in listed(node.get("urls"))
-    ) + tuple(
-        classified(text, source, f"{location}.{key}[{index}]")
-        for key in ("hosts", "ips")
-        for index, text in listed(node.get(key))
-        if isinstance(text, str)
+    """Every url and alias of a topic, every host and IP range of a group, every network rule of a
+    dev-kit, and of the tables below."""
+    here = (
+        flatten(site_values(entry, source, f"{location}.urls[{index}]") for index, entry in listed(node.get("urls")))
+        + tuple(
+            classified(text, source, f"{location}.{key}[{index}]")
+            for key in ("hosts", "ips")
+            for index, text in listed(node.get(key))
+            if isinstance(text, str)
+        )
+        + http_section_values(table(node, "network"), source, f"{location}.network" if location else "network")
     )
     below = flatten(
         register_values(child, source, f"{location}.{key}" if location else key)

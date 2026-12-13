@@ -40,6 +40,12 @@ the topics they include.
 [smart.networks] denies groups of hosts and IP ranges by key (tunnels = "deny"),
 from lib/smart_registers/networks/ (one file per key); an unknown key fails, and
 every key left out is reported as a warning.
+[smart.dev-kits] installs languages and their tools from lib/smart_registers/dev_kits/
+(one file per language): [smart.dev-kits.python] version = "3.13" (required) and
+uv = "0.9.0" (a component). Each version must match the register's format; the
+chosen parts become image tools ($VERSION replaced as plain text, pinned by digest),
+and a component adds the language's public registry rules (download only). An
+unknown language, component or version fails.
 `query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
@@ -50,6 +56,7 @@ every key left out is reported as a warning.
     network-rules        all of the above: decision|host, decision|host|METHOD|path
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
+    env                  NAME=value sandbox variables of the chosen dev-kits (chol create)
     build                what chol create fixes in the sandbox (tools, vcs, git identity, kit
                          templates), readable entries: a change needs a recreate
     claude-settings      the .claude/settings.json to write: required and recommended settings
@@ -147,6 +154,19 @@ NETWORKS_REGISTER = SMART_REGISTERS / "networks"
 NETWORK_GROUP_KEYS = ("description", "hosts", "ips")
 NETWORK_DECISIONS = ("deny",)
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
+KIT_DEV_KITS_MARKER = "<!-- @KIT:DEV-KITS@ -->"
+
+DEV_KITS_REGISTER = SMART_REGISTERS / "dev_kits"
+VERSION_VARIABLE = "$VERSION"
+DEV_KIT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+DEV_KIT_SAMPLE_VERSION = "0"
+DEV_KIT_PART_KEYS = ("description", "image", "version", "copy", "links", "network", "env", "context")
+DEV_KIT_LANGUAGE_KEYS = (*DEV_KIT_PART_KEYS, "registry")
+DEV_KIT_CONFIG_VERSION = "version"
+DEV_KIT_REQUIREMENT = re.compile(r"dev-kits\.(?P<language>[a-z0-9][a-z0-9-]*)\.(?P<component>[a-z0-9][a-z0-9-]*)")
+MOVED_TOOLS: Mapping[str, str] = {"uv": '[smart.dev-kits.python] version = "3.X" and uv = "X.Y.Z"'}
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
+ENV_VALUE = re.compile(r"[A-Za-z0-9._/:,@+=-]*")
 # --- Functional helpers -------------------------------------------------------
 
 
@@ -273,6 +293,16 @@ class SandboxConfig:
     websearch_topics: tuple[str, ...] = ()
     websearch_bundles: tuple[str, ...] = ()
     denied_networks: tuple[str, ...] = ()
+    dev_kits: tuple[DevKitChoice, ...] = ()
+
+
+@dataclass(frozen=True)
+class DevKitChoice:
+    """A [smart.dev-kits] value: a language's version (component "") or a component's."""
+
+    language: str
+    component: str
+    version: str
 
 
 @dataclass(frozen=True)
@@ -315,11 +345,35 @@ class NetworkGroup:
 
 
 @dataclass(frozen=True)
+class DevKitPart:
+    """A language's interpreter or one of its components: how to install it, $VERSION not yet replaced."""
+
+    name: str
+    description: str
+    install: Table
+    version: re.Pattern[str]
+    network: NetworkPolicy
+    env: tuple[tuple[str, str], ...]
+    context: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DevKit:
+    """A smart.dev-kits language: its interpreter, its components and its public registry."""
+
+    language: str
+    interpreter: DevKitPart
+    components: Mapping[str, DevKitPart]
+    registry: NetworkPolicy
+
+
+@dataclass(frozen=True)
 class SmartRegisters:
     """Every register the [smart] options read."""
 
     websearch: Websearch = Websearch()
     networks: tuple[NetworkGroup, ...] = ()
+    dev_kits: tuple[DevKit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -373,6 +427,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         websearch_topics=unique(chain(first.config.websearch_topics, second.config.websearch_topics)),
         websearch_bundles=unique(chain(first.config.websearch_bundles, second.config.websearch_bundles)),
         denied_networks=unique(chain(first.config.denied_networks, second.config.denied_networks)),
+        dev_kits=unique(chain(first.config.dev_kits, second.config.dev_kits)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -783,8 +838,47 @@ def parse_smart_networks(networks: Table, context: Context) -> Parsed:
     return Parsed(SandboxConfig(denied_networks=denied), flatten(problems))
 
 
+def dev_kit_choice_problems(value: Any, context: Context) -> Problems:
+    """A version given in [smart.dev-kits]: digits and dots only."""
+    if isinstance(value, str) and DEV_KIT_VERSION.fullmatch(value):
+        return ()
+    return context.problem(f"invalid version {value!r}: digits and dots, like \"3.13\" or \"0.9.0\"")
+
+
+def parse_dev_kit_language(language: str, table: Any, context: Context) -> Parsed:
+    """[smart.dev-kits.<language>]: version = "X.Y" (required), <component> = "version"."""
+    if not TOOL_NAME.fullmatch(language):
+        return only_problems(context.problem(f"invalid language {language!r}: lowercase letters, digits and '-'"))
+    if not isinstance(table, Mapping):
+        return only_problems(context.problem("must be a table"))
+    key_problems = tuple(
+        context.at(key).problem(f"invalid component {key!r}: lowercase letters, digits and '-'")
+        if not TOOL_NAME.fullmatch(key)
+        else dev_kit_choice_problems(value, context.at(key))
+        for key, value in table.items()
+    )
+    choices = tuple(
+        DevKitChoice(language, "" if key == DEV_KIT_CONFIG_VERSION else key, value)
+        for (key, value), problems in zip(table.items(), key_problems)
+        if not problems
+    )
+    missing = (
+        context.at(DEV_KIT_CONFIG_VERSION).problem(f"required: the {language} version")
+        if DEV_KIT_CONFIG_VERSION not in table
+        else ()
+    )
+    return Parsed(SandboxConfig(dev_kits=choices), flatten(key_problems) + missing)
+
+
+def parse_smart_dev_kits(dev_kits: Table, context: Context) -> Parsed:
+    """[smart.dev-kits]: one table per language (checked against the register later)."""
+    return combine(parse_dev_kit_language(language, table, context.at(language)) for language, table in dev_kits.items())
+
+
 def parse_smart(smart: Table, context: Context) -> Parsed:
-    """[smart]: safe-websearch.topics and .bundles, networks (checked against the registers later)."""
+    """[smart]: safe-websearch.topics and .bundles, networks, dev-kits (checked against the registers later)."""
+    dev_kits, dev_kits_problems = child_table(smart, "dev-kits", context)
+    dev_kits_parsed = parse_smart_dev_kits(dev_kits, context.at("dev-kits"))
     networks, networks_problems = child_table(smart, "networks", context)
     networks_parsed = parse_smart_networks(networks, context.at("networks"))
     websearch, websearch_problems = child_table(smart, "safe-websearch", context)
@@ -792,7 +886,9 @@ def parse_smart(smart: Table, context: Context) -> Parsed:
     topics, topic_list_problems = checked_names(websearch, "topics", topic_problems, websearch_ctx)
     bundles, bundle_list_problems = checked_names(websearch, "bundles", bundle_name_problems, websearch_ctx)
     problems = (
-        unknown_keys(smart, ("safe-websearch", "networks"), context)
+        unknown_keys(smart, ("safe-websearch", "networks", "dev-kits"), context)
+        + dev_kits_problems
+        + dev_kits_parsed.problems
         + networks_problems
         + networks_parsed.problems
         + websearch_problems
@@ -801,7 +897,10 @@ def parse_smart(smart: Table, context: Context) -> Parsed:
         + bundle_list_problems
     )
     config = SandboxConfig(
-        websearch_topics=topics, websearch_bundles=bundles, denied_networks=networks_parsed.config.denied_networks
+        websearch_topics=topics,
+        websearch_bundles=bundles,
+        denied_networks=networks_parsed.config.denied_networks,
+        dev_kits=dev_kits_parsed.config.dev_kits,
     )
     return Parsed(config, problems)
 
@@ -1062,7 +1161,10 @@ def tool_entry_problems(name: str, entry: Any, context: Context) -> Problems:
         + install_method_problems(entry, context)
         + requires_problems
         + flatten(
-            pattern_problems(r, TOOL_NAME, "tool name", context.at("requires").at(i)) for i, r in enumerate(requires)
+            ()
+            if isinstance(r, str) and DEV_KIT_REQUIREMENT.fullmatch(r)
+            else pattern_problems(r, TOOL_NAME, 'tool name or "dev-kits.<language>.<component>"', context.at("requires").at(i))
+            for i, r in enumerate(requires)
         )
         + (
             pattern_problems(entry["command"], TOOL_NAME, "command", context.at("command"))
@@ -1106,7 +1208,7 @@ def missing_requirement_problems(catalog: Catalog, source: str) -> Problems:
         Context(source, f"tools.{tool.name}.requires").problem(f"unknown tool {required!r}")
         for tool in catalog.values()
         for required in tool.requires
-        if required not in catalog
+        if required not in catalog and not DEV_KIT_REQUIREMENT.fullmatch(required)
     )
 
 
@@ -1186,7 +1288,11 @@ def with_vcs(parsed: Parsed) -> Parsed:
 def with_tools(catalog: Catalog, parsed: Parsed) -> Parsed:
     """Reject unknown tools and add the network rules of the requested ones."""
     unknown = flatten(
-        Context("merged config", "project.tools.install").problem(f"unknown tool {name!r} (see lib/tools.toml)")
+        Context("merged config", "project.tools.install").problem(
+            f"{name!r} is now a dev-kit: use {MOVED_TOOLS[name]}"
+            if name in MOVED_TOOLS
+            else f"unknown tool {name!r} (see lib/tools.toml)"
+        )
         for name in parsed.config.tools
         if name not in catalog
     )
@@ -1462,6 +1568,249 @@ def with_smart(websearch: Websearch, parsed: Parsed) -> Parsed:
     allowed = flatten(site_rules(site) for site in sites if not site_conflicts(site, parsed.config.network))
     network = merge_network(parsed.config.network, NetworkPolicy(http_rules=without_covered_paths(allowed)))
     return Parsed(replace(parsed.config, network=network), parsed.problems + unknown + conflicts)
+
+
+# --- smart.dev-kits register (pure) -------------------------------------------
+
+
+def dev_kit_install(entry: Table) -> Table:
+    """The install keys of a register part (image, copy, links)."""
+    return {key: entry[key] for key in ("image", "copy", "links") if key in entry}
+
+
+def version_pattern_problems(value: Any, context: Context) -> Problems:
+    """The accepted version format: a regex string."""
+    if not isinstance(value, str):
+        return context.problem("required: the accepted version format (a regex string)")
+    try:
+        re.compile(value)
+    except re.error as error:
+        return context.problem(f"invalid regex {value!r}: {error}")
+    return ()
+
+
+def env_problems(entry: Table, context: Context) -> Problems:
+    """env = { NAME = "value" }: plain names, values without spaces or shell characters ($PROJECT allowed)."""
+    env, env_table_problems = child_table(entry, "env", context)
+    return env_table_problems + flatten(
+        context.at("env").at(name).problem("invalid variable name: uppercase letters, digits and '_'")
+        if not ENV_NAME.fullmatch(name)
+        else pattern_problems(
+            value.replace(PROJECT_VARIABLE, "project") if isinstance(value, str) else value,
+            ENV_VALUE,
+            "value (letters, digits and ._/:,@+=-; $PROJECT allowed)",
+            context.at("env").at(name),
+        )
+        for name, value in env.items()
+    )
+
+
+def context_problems(entry: Table, context: Context) -> Problems:
+    """context = [ "line", ... ]: single lines of text for the agent's sandbox notes."""
+    lines, list_problems = child_list(entry, "context", context)
+    return list_problems + flatten(
+        context.at("context").at(i).problem("must be a single line of text")
+        if not isinstance(line, str) or any(c in line for c in "\r\n\0")
+        else ()
+        for i, line in enumerate(lines)
+    )
+
+
+def dev_kit_part_problems(entry: Table, allowed: Iterable[str], context: Context) -> Problems:
+    """Problems with a register part: its keys, version format, install (checked with a sample version)."""
+    description = entry.get("description")
+    sample = substituted({VERSION_VARIABLE: DEV_KIT_SAMPLE_VERSION}, dev_kit_install(entry))
+    return (
+        unknown_keys(entry, allowed, context)
+        + (context.at("description").problem("must be a string") if not isinstance(description, str) else ())
+        + version_pattern_problems(entry.get("version"), context.at("version"))
+        + install_method_problems(sample, context)
+        + env_problems(entry, context)
+        + context_problems(entry, context)
+    )
+
+
+def parse_dev_kit_part(name: str, entry: Table, allowed: Iterable[str], context: Context) -> tuple[DevKitPart | None, Problems]:
+    """A register part, or None and its problems."""
+    network_table, network_table_problems = child_table(entry, "network", context)
+    network = parse_http_decision(network_table, "allow", context.at("network"))
+    problems = dev_kit_part_problems(entry, allowed, context) + network_table_problems + network.problems
+    if problems:
+        return None, problems
+    part = DevKitPart(
+        name=name,
+        description=entry["description"],
+        install=dev_kit_install(entry),
+        version=re.compile(entry["version"]),
+        network=network.config.network,
+        env=tuple(entry.get("env", {}).items()),
+        context=tuple(entry.get("context", ())),
+    )
+    return part, ()
+
+
+def parse_dev_kit_component(name: str, entry: Any, context: Context) -> tuple[DevKitPart | None, Problems]:
+    """A [<language>.<component>] table."""
+    if not TOOL_NAME.fullmatch(name):
+        return None, context.problem(f"invalid component name {name!r}: lowercase letters, digits and '-'")
+    if not isinstance(entry, Mapping):
+        return None, context.problem("must be a table")
+    return parse_dev_kit_part(name, entry, DEV_KIT_PART_KEYS, context)
+
+
+def parse_dev_kit_registry(language: Table, context: Context) -> Parsed:
+    """[<language>.registry.network]: the public registry's allow rules."""
+    registry, registry_problems = child_table(language, "registry", context)
+    network, network_problems_ = child_table(registry, "network", context.at("registry"))
+    parsed = parse_http_decision(network, "allow", context.at("registry").at("network"))
+    problems = registry_problems + unknown_keys(registry, ("network",), context.at("registry")) + network_problems_
+    return Parsed(parsed.config, problems + parsed.problems)
+
+
+def parse_dev_kit_file(source: str, language: str, document: Table) -> tuple[tuple[DevKit, ...], Problems]:
+    """A dev-kits register file: holds [<its file name>], the language, with its components as sub-tables."""
+    context = Context(source, "")
+    if not TOOL_NAME.fullmatch(language):
+        return (), context.problem(f"invalid language {language!r}: lowercase letters, digits and '-'")
+    table, table_problems = child_table(document, language, context)
+    table_ctx = context.at(language)
+    others = flatten(
+        context.at(key).problem(f"a dev-kits file holds only its own language {language!r}: move {key!r} to {key}.toml")
+        for key in document
+        if key != language
+    )
+    missing = context.problem(f"no [{language}] in its file") if language not in document else ()
+    if table_problems or others or missing:
+        return (), table_problems + others + missing
+    language_entry = {key: value for key, value in table.items() if key in DEV_KIT_LANGUAGE_KEYS}
+    interpreter, interpreter_problems = parse_dev_kit_part(language, language_entry, DEV_KIT_LANGUAGE_KEYS, table_ctx)
+    components = tuple(
+        parse_dev_kit_component(name, entry, table_ctx.at(name))
+        for name, entry in table.items()
+        if name not in DEV_KIT_LANGUAGE_KEYS
+    )
+    registry = parse_dev_kit_registry(table, table_ctx)
+    problems = interpreter_problems + flatten(p for _, p in components) + registry.problems
+    if problems or interpreter is None:
+        return (), problems
+    kit = DevKit(
+        language=language,
+        interpreter=interpreter,
+        components={part.name: part for part, _ in components if part is not None},
+        registry=registry.config.network,
+    )
+    return (kit,), ()
+
+
+def chosen_part(kit: DevKit, choice: DevKitChoice) -> DevKitPart | None:
+    """The register part a [smart.dev-kits] value names (None: unknown component)."""
+    return kit.components.get(choice.component) if choice.component else kit.interpreter
+
+
+def dev_kit_choice_conflicts(kits: Mapping[str, DevKit], choice: DevKitChoice) -> Problems:
+    """An unknown language or component, or a version the register does not accept."""
+    context = Context("merged config", f"smart.dev-kits.{choice.language}.{choice.component or DEV_KIT_CONFIG_VERSION}")
+    kit = kits.get(choice.language)
+    if kit is None:
+        return context.problem(f"unknown language {choice.language!r} (see lib/smart_registers/dev_kits/)")
+    part = chosen_part(kit, choice)
+    if part is None:
+        known = ", ".join(sorted(kit.components)) or "none"
+        return context.problem(f"unknown component {choice.component!r} of {choice.language} (known: {known})")
+    if not part.version.fullmatch(choice.version):
+        return context.problem(f"version {choice.version!r} does not match the accepted format {part.version.pattern!r}")
+    return ()
+
+
+def dev_kit_network(kits: Mapping[str, DevKit], choices: Iterable[DevKitChoice]) -> NetworkPolicy:
+    """The rules of the chosen parts, and each language's registry when one of its components is chosen."""
+    valid = tuple(choices)
+    parts = tuple(part for choice in valid if (part := chosen_part(kits[choice.language], choice)) is not None)
+    registries = tuple(kits[language].registry for language in unique(c.language for c in valid if c.component))
+    return reduce(merge_network, chain((part.network for part in parts), registries), NetworkPolicy())
+
+
+def with_dev_kits(kits: tuple[DevKit, ...], parsed: Parsed) -> Parsed:
+    """Reject unknown languages, components and versions; add the network rules of the chosen ones."""
+    known = {kit.language: kit for kit in kits}
+    conflicts = tuple((choice, dev_kit_choice_conflicts(known, choice)) for choice in parsed.config.dev_kits)
+    valid = tuple(choice for choice, problems in conflicts if not problems)
+    network = merge_network(parsed.config.network, dev_kit_network(known, valid))
+    return Parsed(replace(parsed.config, network=network), parsed.problems + flatten(p for _, p in conflicts))
+
+
+def dev_kit_tool_name(choice: DevKitChoice) -> str:
+    """The tool name of a chosen part: the language, or language-component."""
+    return f"{choice.language}-{choice.component}" if choice.component else choice.language
+
+
+def dev_kit_tools(kits: tuple[DevKit, ...], choices: Iterable[DevKitChoice]) -> tuple[Tool, ...]:
+    """The image tools of the chosen parts, $VERSION replaced (choices already checked by with_dev_kits)."""
+    known = {kit.language: kit for kit in kits}
+    return tuple(
+        tool_of(
+            dev_kit_tool_name(choice),
+            substituted({VERSION_VARIABLE: choice.version}, part.install),
+            NetworkPolicy(),
+        )
+        for choice in choices
+        if (part := chosen_part(known[choice.language], choice)) is not None
+    )
+
+
+def chosen_parts(kits: tuple[DevKit, ...], choices: Iterable[DevKitChoice]) -> tuple[tuple[DevKitChoice, DevKitPart], ...]:
+    """Each chosen part with its choice (choices already checked by with_dev_kits)."""
+    known = {kit.language: kit for kit in kits}
+    return tuple(
+        (choice, part) for choice in choices if (part := chosen_part(known[choice.language], choice)) is not None
+    )
+
+
+def dev_kit_env(project: str, parts: Iterable[tuple[DevKitChoice, DevKitPart]]) -> tuple[str, ...]:
+    """The "NAME=value" sandbox variables of the chosen parts ($PROJECT replaced), first one per name kept."""
+    pairs = tuple((name, value.replace(PROJECT_VARIABLE, project)) for _, part in parts for name, value in part.env)
+    names = unique(name for name, _ in pairs)
+    return tuple(f"{name}={dict(reversed(pairs))[name]}" for name in names)
+
+
+def dev_kit_context(project: str, parts: Iterable[tuple[DevKitChoice, DevKitPart]]) -> tuple[str, ...]:
+    """The agent's notes of the chosen parts, $VERSION and $PROJECT replaced, as Markdown list items."""
+    return tuple(
+        f"- {substituted({VERSION_VARIABLE: choice.version, PROJECT_VARIABLE: project}, line)}"
+        for choice, part in parts
+        for line in part.context
+    )
+
+
+def dev_kit_requirement_problems(kits: tuple[DevKit, ...], tools: Iterable[Tool], choices: Iterable[DevKitChoice]) -> Problems:
+    """A tool requiring "dev-kits.<language>.<component>": the register must have it, the config must enable it."""
+    known = {kit.language: kit for kit in kits}
+    chosen = frozenset((choice.language, choice.component) for choice in choices)
+    requirements = (
+        (tool, match)
+        for tool in tools
+        for required in tool.requires
+        if (match := DEV_KIT_REQUIREMENT.fullmatch(required))
+    )
+    return flatten(
+        Context("lib/tools.toml", f"tools.{tool.name}.requires").problem(f"unknown dev-kit component {match.group(0)!r}")
+        if match["component"] not in getattr(known.get(match["language"]), "components", {})
+        else Context("merged config", f"project.tools.install {tool.name!r}").problem(
+            f"needs [smart.dev-kits.{match['language']}] {match['component']} = \"<version>\" (and version)"
+        )
+        if (match["language"], match["component"]) not in chosen
+        else ()
+        for tool, match in requirements
+    )
+
+
+def dev_kit_tool_collisions(catalog: Catalog, tools: Iterable[Tool]) -> Problems:
+    """A dev-kit tool must not take the name of a catalog tool (their kit stages would clash)."""
+    return flatten(
+        Context("merged config", "smart.dev-kits").problem(f"{tool.name!r} is also a tool of lib/tools.toml")
+        for tool in tools
+        if tool.name in catalog
+    )
 
 
 # --- Merged config checks (pure) ----------------------------------------------
@@ -1874,6 +2223,12 @@ def read_network_groups(folder: Path) -> tuple[tuple[NetworkGroup, ...], Problem
     return flatten(groups for groups, _ in parts), flatten(problems for _, problems in parts)
 
 
+def read_dev_kits(folder: Path) -> tuple[tuple[DevKit, ...], Problems]:
+    """The languages of every dev-kits register file in a folder (*.toml, the file name is the language)."""
+    parts = tuple(parse_dev_kit_file(str(path), path.stem, read_toml(path)) for path in sorted(folder.glob("*.toml")))
+    return flatten(kits for kits, _ in parts), flatten(problems for _, problems in parts)
+
+
 def read_claude_policy(path: Path) -> ClaudePolicy:
     """Parse share/claude-settings.toml, raising ConfigError if it is invalid."""
     document = read_toml(path)
@@ -1929,6 +2284,7 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
         partial(chain, (base_claude, guard)),
         combine,
         partial(with_tools, catalog),
+        partial(with_dev_kits, smart.dev_kits),
         with_vcs,
         partial(with_networks, smart.networks),
         partial(with_smart, smart.websearch),
@@ -1967,6 +2323,14 @@ class Project:
     catalog: Catalog
     groups: tuple[NetworkGroup, ...]
     claude_policy: ClaudePolicy
+    dev_kit_tools: tuple[Tool, ...] = ()
+    dev_kit_env: tuple[str, ...] = ()
+    dev_kit_context: tuple[str, ...] = ()
+
+
+def project_tools(loaded: Project) -> tuple[Tool, ...]:
+    """Every tool of the sandbox: the dev-kits' first, then the catalog's with their requirements."""
+    return (*loaded.dev_kit_tools, *resolved_tools(loaded.catalog, loaded.config.tools))
 
 
 def load_project(  # pylint: disable=too-many-locals
@@ -1984,26 +2348,45 @@ def load_project(  # pylint: disable=too-many-locals
     register, register_problems = read_register(SAFE_WEBSEARCH_TOPICS)
     bundles, bundle_problems = read_bundles(SAFE_WEBSEARCH_BUNDLES, register)
     groups, group_problems = read_network_groups(NETWORKS_REGISTER)
+    dev_kits, dev_kit_problems = read_dev_kits(DEV_KITS_REGISTER)
     raw_config = read_toml(config)
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
-    smart = SmartRegisters(Websearch(register, bundles), groups)
+    smart = SmartRegisters(Websearch(register, bundles), groups, dev_kits)
     guard = config_guard(config_project_path)
     parsed = load_config(base, config, variables, claude_policy.required, catalog, smart, guard)
     forbidden = forbidden_permission_problems(parsed.config.claude, claude_policy.forbidden)
+    valid_kits = not (parsed.problems or dev_kit_problems)
+    kit_tools = dev_kit_tools(dev_kits, parsed.config.dev_kits) if valid_kits else ()
+    parts = chosen_parts(dev_kits, parsed.config.dev_kits) if valid_kits else ()
     problems = (
         catalog_problems
         + register_problems
         + bundle_problems
         + group_problems
+        + dev_kit_problems
         + variable_problems
         + parsed.problems
         + forbidden
+        + dev_kit_tool_collisions(catalog, kit_tools)
+        + dev_kit_requirement_problems(dev_kits, resolved_tools(catalog, parsed.config.tools), parsed.config.dev_kits)
     )
     if problems:
         return None, problems
-    return Project(project, parsed.config, catalog, groups, claude_policy), ()
+    return (
+        Project(
+            project,
+            parsed.config,
+            catalog,
+            groups,
+            claude_policy,
+            kit_tools,
+            dev_kit_env(project, parts),
+            dev_kit_context(project, parts),
+        ),
+        (),
+    )
 
 
 # --- Query: the merged config's values, for the chol commands -------------------
@@ -2074,9 +2457,11 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
     github = project.vcs_provider == "github"
     repository = project.repository.url if github and project.repository else ""
     return (
-        *chain.from_iterable(map(tool_build_entries, resolved_tools(loaded.catalog, loaded.config.tools))),
+        *chain.from_iterable(map(tool_build_entries, project_tools(loaded))),
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
+        *(f"env: {entry}" for entry in loaded.dev_kit_env),
+        f"dev-kit notes: {short_digest(chr(10).join(loaded.dev_kit_context))}",
         f"kit templates: {short_digest(''.join(kit_templates))}",
     )
 
@@ -2092,11 +2477,12 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "deny-hosts": lambda loaded: tuple(chain(loaded.config.network.deny_hosts, loaded.config.network.deny_networks)),
     "http-rules": lambda loaded: tuple(map(http_rule_entry, loaded.config.network.http_rules)),
     "network-rules": lambda loaded: network_rule_entries(loaded.config.network),
-    "tools": lambda loaded: tuple(map(tool_entry, resolved_tools(loaded.catalog, loaded.config.tools))),
+    "tools": lambda loaded: tuple(map(tool_entry, project_tools(loaded))),
     "networks-not-denied": lambda loaded: tuple(
         f"{group.name}|{group.description}" for group in networks_not_denied(loaded.groups, loaded.config)
     ),
     "build": lambda loaded: build_entries(loaded, kit_templates()),
+    "env": lambda loaded: loaded.dev_kit_env,
 }
 JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     "claude-settings": lambda loaded: render_claude_settings(
@@ -2155,17 +2541,20 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
         return problems
     template_kit = read_text(KIT_TEMPLATE / "kit.yaml").replace("__PROJECT__", loaded.name)
     template_context = read_text(KIT_TEMPLATE / "context.md").replace("__PROJECT__", loaded.name)
-    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "kit.yaml"))
+    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "kit.yaml")) + single_marker_problems(
+        template_context, KIT_DEV_KITS_MARKER, str(KIT_TEMPLATE / "context.md")
+    )
     if marker:
         return marker
     if not output.is_dir() or output.is_symlink() or any(output.iterdir()):
         raise ConfigError(f"kit folder must be an existing, empty folder (not a symlink): {output}")
-    tools = resolved_tools(loaded.catalog, loaded.config.tools)
+    tools = project_tools(loaded)
     images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
     (output / f"{loaded.name}.yaml").write_text(
         replace_marker(template_kit, KIT_BUILD_MARKER, kit_build_block(images)), encoding="utf-8"
     )
-    (output / f"{loaded.name}-context.md").write_text(template_context, encoding="utf-8")
+    context = replace_marker(template_context, KIT_DEV_KITS_MARKER, "\n".join(loaded.dev_kit_context))
+    (output / f"{loaded.name}-context.md").write_text(context, encoding="utf-8")
     return ()
 
 

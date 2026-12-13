@@ -21,10 +21,11 @@ provider = "github"
 url = "git@github.com:owner/chol-example.git"
 
 # Tools installed in the sandbox (catalog: lib/tools.toml). Requirements and the
-# network rules each tool needs are added automatically: uv (always installed)
-# brings PyPI, go brings proxy.golang.org / sum.golang.org, node brings the npm
-# registry (download only), pre-commit brings fetch-only GitHub access for hook
-# repos, osv-scanner brings api.osv.dev.
+# network rules each tool needs are added automatically: go brings
+# proxy.golang.org / sum.golang.org, node brings the npm registry (download only),
+# pre-commit brings fetch-only GitHub access for hook repos (and needs uv, see
+# [smart.dev-kits.python] below), osv-scanner brings api.osv.dev. No tool is
+# installed by default.
 [project.tools]
 install = ["go", "gitleaks", "pre-commit", "osv-scanner"]
 
@@ -77,6 +78,18 @@ topics = [
 bundles = [
  "data-science",
 ]
+
+# dev-kits: a language and its tools, from the register lib/smart_registers/dev_kits/
+# (one file per language). Versions are pinned: digits and dots, no "latest"; images
+# are pinned by digest at chol create. A change needs a recreate (chol plan shows it).
+# python: version (X.Y, required) is the project's Python, copied from the official
+#   python image. It should match the project's .python-version / requires-python.
+#   uv: uv and PyPI (download only). The sandbox venv lives outside the project
+#   (UV_PROJECT_ENVIRONMENT); ./.venv stays the user's venv on the host: after
+#   adding a package, the agent asks the user to run `uv sync` on the host.
+[smart.dev-kits.python]
+version = "3.13"
+uv = "0.9.0"
 
 # Host rules. Values: "host" or "host:port".
 # allow: explicit host names only (no wildcard, no IP address).

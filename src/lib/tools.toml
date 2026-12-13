@@ -7,37 +7,23 @@
 #                 needed in the sandbox). Only self-contained binaries, or folders
 #                 copied whole. A symlink given as a single file is followed (its
 #                 target's content is copied): recreate it with links.
-#   uv_tool       `uv tool install <spec>` inside the sandbox (chol create).
+#   uv_tool       `uv tool install <spec>` inside the sandbox (chol create); needs
+#                 requires = ["dev-kits.python.uv"].
 #   go_install    `go install <module@version>` inside the sandbox (chol create).
 # Optional:
 #   links         image tools only: symlinks made in the kit, { target = "/abs",
 #                 to = "/abs" }, absolute paths without . or .. (made by sh/ln in
 #                 the tool's image, which needs them).
-#   requires      other tools installed first (and added automatically).
+#   requires      other tools installed first (and added automatically), or a
+#                 dev-kit component "dev-kits.<language>.<component>" (for example
+#                 "dev-kits.python.uv"): the config must enable it in [smart.dev-kits],
+#                 nothing is added silently (lib/smart_registers/dev_kits/).
 #   command       executable checked on PATH after an in-sandbox install.
 #   [tools.<name>.network]  HTTP allow rules the tool needs at run time, same
 #                 format as [policy.network.http.rules.allow] in a config.
 #
 # Only reference official sources: anything listed here ends up in every
 # sandbox that names it.
-
-[tools.uv]
-image = "ghcr.io/astral-sh/uv:0.9.0"
-copy = [
-  { from = "/uv", to = "/usr/local/bin/uv" },
-  { from = "/uvx", to = "/usr/local/bin/uvx" },
-]
-
-# uv installs packages from PyPI (download only).
-[tools.uv.network]
-get = [
-  { host = "pypi.org:443" },
-  { host = "files.pythonhosted.org:443" },
-]
-head = [
-  { host = "pypi.org:443" },
-  { host = "files.pythonhosted.org:443" },
-]
 
 [tools.go]
 image = "golang:1.26"
@@ -76,7 +62,7 @@ image = "ghcr.io/gitleaks/gitleaks:v8.28.0"
 copy = [{ from = "/usr/bin/gitleaks", to = "/usr/local/bin/gitleaks" }]
 
 [tools.pre-commit]
-requires = ["uv"]
+requires = ["dev-kits.python.uv"]
 uv_tool = "pre-commit==4.7.0"
 command = "pre-commit"
 
