@@ -155,16 +155,24 @@ NETWORK_GROUP_KEYS = ("description", "hosts", "ips")
 NETWORK_DECISIONS = ("deny",)
 KIT_BUILD_MARKER = "# @KIT:BUILD@"
 KIT_DEV_KITS_MARKER = "<!-- @KIT:DEV-KITS@ -->"
+KIT_LIFECYCLE_MARKER = "# @KIT:LIFECYCLE@"
 
 DEV_KITS_REGISTER = SMART_REGISTERS / "dev_kits"
 VERSION_VARIABLE = "$VERSION"
 DEV_KIT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 DEV_KIT_SAMPLE_VERSION = "0"
-DEV_KIT_PART_KEYS = ("description", "image", "version", "copy", "links", "network", "env", "context")
+DEV_KIT_PART_KEYS = ("description", "image", "version", "copy", "links", "network", "env", "context", "mounts")
 DEV_KIT_LANGUAGE_KEYS = (*DEV_KIT_PART_KEYS, "registry")
 DEV_KIT_CONFIG_VERSION = "version"
 DEV_KIT_REQUIREMENT = re.compile(r"dev-kits\.(?P<language>[a-z0-9][a-z0-9-]*)\.(?P<component>[a-z0-9][a-z0-9-]*)")
-MOVED_TOOLS: Mapping[str, str] = {"uv": '[smart.dev-kits.python] version = "3.X" and uv = "X.Y.Z"'}
+MOVED_TOOLS: Mapping[str, str] = {
+    "uv": '[smart.dev-kits.python] version = "3.X" and uv = "X.Y.Z"',
+    "node": '[smart.dev-kits.javascript] version = "24"',
+}
+# A folder of the project replaced, in the sandbox only, by a sandbox-only folder: a relative
+# path of plain names (no leading dot, so no "..", ".git" or absolute path).
+MOUNT_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+MOUNTS_ROOT = "/home/agent/.chol-mounts"
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 ENV_VALUE = re.compile(r"[A-Za-z0-9._/:,@+=-]*")
 # --- Functional helpers -------------------------------------------------------
@@ -355,6 +363,7 @@ class DevKitPart:
     network: NetworkPolicy
     env: tuple[tuple[str, str], ...]
     context: tuple[str, ...]
+    mounts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1616,6 +1625,15 @@ def context_problems(entry: Table, context: Context) -> Problems:
     )
 
 
+def mounts_problems(entry: Table, context: Context) -> Problems:
+    """mounts = [ "node_modules", ... ]: project folders the sandbox replaces with its own."""
+    paths, list_problems = child_list(entry, "mounts", context)
+    return list_problems + flatten(
+        pattern_problems(path, MOUNT_PATH, "folder of the project (plain names, no leading dot)", context.at("mounts").at(i))
+        for i, path in enumerate(paths)
+    )
+
+
 def dev_kit_part_problems(entry: Table, allowed: Iterable[str], context: Context) -> Problems:
     """Problems with a register part: its keys, version format, install (checked with a sample version)."""
     description = entry.get("description")
@@ -1627,6 +1645,7 @@ def dev_kit_part_problems(entry: Table, allowed: Iterable[str], context: Context
         + install_method_problems(sample, context)
         + env_problems(entry, context)
         + context_problems(entry, context)
+        + mounts_problems(entry, context)
     )
 
 
@@ -1645,6 +1664,7 @@ def parse_dev_kit_part(name: str, entry: Table, allowed: Iterable[str], context:
         network=network.config.network,
         env=tuple(entry.get("env", {}).items()),
         context=tuple(entry.get("context", ())),
+        mounts=tuple(entry.get("mounts", ())),
     )
     return part, ()
 
@@ -1780,6 +1800,11 @@ def dev_kit_context(project: str, parts: Iterable[tuple[DevKitChoice, DevKitPart
         for choice, part in parts
         for line in part.context
     )
+
+
+def dev_kit_mounts(parts: Iterable[tuple[DevKitChoice, DevKitPart]]) -> tuple[str, ...]:
+    """The project folders the chosen parts replace with sandbox-only folders, each once."""
+    return tuple(unique(path for _, part in parts for path in part.mounts))
 
 
 def dev_kit_requirement_problems(kits: tuple[DevKit, ...], tools: Iterable[Tool], choices: Iterable[DevKitChoice]) -> Problems:
@@ -2169,6 +2194,40 @@ def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
     )
 
 
+def kit_lifecycle_block(mounts: Sequence[str], script: str) -> str:
+    """The kit's lifecycle capability mounting sandbox-only folders over project folders, or "" if none.
+
+    The same hook runs at install (before the agent attaches) and at startup (after a restart,
+    when the mounts are gone); it leaves a mounted folder alone. Paths are MOUNT_PATH-checked.
+    """
+    if not mounts:
+        return ""
+    body = "\n".join(f"              {line}" if line else "" for line in script.rstrip("\n").split("\n"))
+    hook = (
+        "        - command:",
+        "            - /usr/bin/python3",
+        "            - -I",
+        "            - -c",
+        "            - |",
+        body,
+        f"            - {MOUNTS_ROOT}",
+        *(f"            - {path}" for path in mounts),
+        '          user: "0"',
+        "          env: [WORKSPACE_DIR]",
+        '          description: "Chol: sandbox-only folders over the project\'s (' + ", ".join(mounts) + ')"',
+    )
+    return "\n".join(
+        (
+            "  - type: com.docker.sandbox/lifecycle@1",
+            "    config:",
+            "      install:",
+            *hook,
+            "      startup:",
+            *hook,
+        )
+    )
+
+
 def replace_marker(text: str, marker: str, block: str) -> str:
     """text with the marker line replaced by block (removed if block is empty)."""
     lines = text.split("\n")
@@ -2326,6 +2385,7 @@ class Project:
     dev_kit_tools: tuple[Tool, ...] = ()
     dev_kit_env: tuple[str, ...] = ()
     dev_kit_context: tuple[str, ...] = ()
+    dev_kit_mounts: tuple[str, ...] = ()
 
 
 def project_tools(loaded: Project) -> tuple[Tool, ...]:
@@ -2384,6 +2444,7 @@ def load_project(  # pylint: disable=too-many-locals
             kit_tools,
             dev_kit_env(project, parts),
             dev_kit_context(project, parts),
+            dev_kit_mounts(parts),
         ),
         (),
     )
@@ -2462,13 +2523,14 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
         *(f"env: {entry}" for entry in loaded.dev_kit_env),
         f"dev-kit notes: {short_digest(chr(10).join(loaded.dev_kit_context))}",
+        *(f"mount: {path} (sandbox only)" for path in loaded.dev_kit_mounts),
         f"kit templates: {short_digest(''.join(kit_templates))}",
     )
 
 
 def kit_templates() -> tuple[str, ...]:
     """The kit template files, as text."""
-    return (read_text(KIT_TEMPLATE / "kit.yaml"), read_text(KIT_TEMPLATE / "context.md"))
+    return (read_text(KIT_TEMPLATE / "kit.yaml"), read_text(KIT_TEMPLATE / "context.md"), read_text(KIT_MOUNTS_SCRIPT))
 
 
 QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
@@ -2528,6 +2590,7 @@ def run_query(key: str, config: Path, config_project_path: str | None = None) ->
 # --- Kit: the sbx kit folder, for chol create -------------------------------------
 
 KIT_TEMPLATE = LIB.parent / "share" / "kit"
+KIT_MOUNTS_SCRIPT = KIT_TEMPLATE / "mounts.py"
 
 
 def write_kit(config: Path, output: Path, config_project_path: str | None = None) -> Problems:
@@ -2541,8 +2604,10 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
         return problems
     template_kit = read_text(KIT_TEMPLATE / "kit.yaml").replace("__PROJECT__", loaded.name)
     template_context = read_text(KIT_TEMPLATE / "context.md").replace("__PROJECT__", loaded.name)
-    marker = single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "kit.yaml")) + single_marker_problems(
-        template_context, KIT_DEV_KITS_MARKER, str(KIT_TEMPLATE / "context.md")
+    marker = (
+        single_marker_problems(template_kit, KIT_BUILD_MARKER, str(KIT_TEMPLATE / "kit.yaml"))
+        + single_marker_problems(template_kit, KIT_LIFECYCLE_MARKER, str(KIT_TEMPLATE / "kit.yaml"))
+        + single_marker_problems(template_context, KIT_DEV_KITS_MARKER, str(KIT_TEMPLATE / "context.md"))
     )
     if marker:
         return marker
@@ -2550,9 +2615,9 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
         raise ConfigError(f"kit folder must be an existing, empty folder (not a symlink): {output}")
     tools = project_tools(loaded)
     images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
-    (output / f"{loaded.name}.yaml").write_text(
-        replace_marker(template_kit, KIT_BUILD_MARKER, kit_build_block(images)), encoding="utf-8"
-    )
+    lifecycle = kit_lifecycle_block(loaded.dev_kit_mounts, read_text(KIT_MOUNTS_SCRIPT))
+    kit = replace_marker(replace_marker(template_kit, KIT_BUILD_MARKER, kit_build_block(images)), KIT_LIFECYCLE_MARKER, lifecycle)
+    (output / f"{loaded.name}.yaml").write_text(kit, encoding="utf-8")
     context = replace_marker(template_context, KIT_DEV_KITS_MARKER, "\n".join(loaded.dev_kit_context))
     (output / f"{loaded.name}-context.md").write_text(context, encoding="utf-8")
     return ()

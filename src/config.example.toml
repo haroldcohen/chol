@@ -22,7 +22,7 @@ url = "git@github.com:owner/chol-example.git"
 
 # Tools installed in the sandbox (catalog: lib/tools.toml). Requirements and the
 # network rules each tool needs are added automatically: go brings
-# proxy.golang.org / sum.golang.org, node brings the npm registry (download only),
+# proxy.golang.org / sum.golang.org,
 # pre-commit brings fetch-only GitHub access for hook repos (and needs uv, see
 # [smart.dev-kits.python] below), osv-scanner brings api.osv.dev. No tool is
 # installed by default.
@@ -90,6 +90,14 @@ bundles = [
 [smart.dev-kits.python]
 version = "3.13"
 uv = "0.9.0"
+
+# javascript: version (24, 24.11 or 24.11.1) is the project's Node.js, with npm, copied
+#   from the official node image, and the npm registry (download only). ./node_modules
+#   is replaced, in the sandbox only, by a sandbox-only folder: the host's node_modules
+#   is never written; after adding a package, the agent asks the user to run
+#   `npm install` on the host. Replaces the former node tool.
+# [smart.dev-kits.javascript]
+# version = "24"
 
 # Host rules. Values: "host" or "host:port".
 # allow: explicit host names only (no wildcard, no IP address).

@@ -122,6 +122,9 @@ need and nothing more. Versions are pinned (no "latest"), images by digest.
 [smart.dev-kits.python]
 version = "3.13"   # the project's Python, copied from the official python image
 uv = "0.9.0"       # uv, and PyPI (download only)
+
+[smart.dev-kits.javascript]
+version = "24"     # the project's Node.js and npm (official node image), and the npm registry (download only)
 ```
 
 Your venv stays yours: the sandbox has its own, outside the project
@@ -129,9 +132,17 @@ Your venv stays yours: the sandbox has its own, outside the project
 `pyproject.toml` and `uv.lock`: when the agent adds a package, it asks you to run
 `uv sync` on the host. Keep `version` in line with the project's `.python-version`.
 
+Same for `node_modules`: in the sandbox, the project's `./node_modules` is replaced by
+a sandbox-only folder (a mount made when the sandbox starts), so the agent's packages
+never reach your host and yours never reach the sandbox. The two share `package.json`
+and `package-lock.json`: when the agent adds a package, it asks you to run
+`npm install` on the host. Keep `version` in line with the project's `.nvmrc` or
+`engines`. npm holds back packages' install scripts until approved; the agent asks
+you before approving one. `node` is no longer a tool: use the dev-kit.
+
 A tool that needs a dev-kit says so: `pre-commit` needs `uv`, and the config is
-rejected until `[smart.dev-kits.python]` sets it. Only Python for now; more
-languages will follow. Changing a dev-kit needs a recreate (`chol plan` shows it).
+rejected until `[smart.dev-kits.python]` sets it. Python and JavaScript for now;
+more languages will follow. Changing a dev-kit needs a recreate (`chol plan` shows it).
 
 ## 1. Host settings (once per machine)
 
@@ -219,7 +230,7 @@ changes; `chol run` warns:
 
 ```
 Recreate needed (chol destroy, then chol create): the sandbox was built from another config.
-+ tool node: image node:24-trixie-slim
++ tool javascript: image node:24-trixie-slim
 ```
 
 A sandbox created before this record existed is reported as not recorded: recreate it

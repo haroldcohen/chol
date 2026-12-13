@@ -12,3 +12,5 @@ capabilities:
   - type: com.docker.sandbox/agent-context@1
     config:
       contentFile: ./__PROJECT__-context.md
+# Dev-kit mounts: sandbox-only folders over project folders (lib/smart_registers/dev_kits/)
+# @KIT:LIFECYCLE@

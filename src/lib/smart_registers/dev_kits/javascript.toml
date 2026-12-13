@@ -1,0 +1,38 @@
+# Register of smart.dev-kits: language "javascript" (Node.js and npm).
+# A config enables it with:
+#   [smart.dev-kits.javascript]
+#   version = "24"     # Node.js of the project: "24", "24.11" or "24.11.1", required
+#
+# Keys: see python.toml, plus:
+#   mounts    project folders the sandbox replaces with sandbox-only folders
+#             (bind mounts made by a kit lifecycle hook, share/kit/mounts.py): the
+#             sandbox's packages never reach the host, the host's never reach the sandbox.
+
+[javascript]
+description = "Node.js and npm (official node image, Debian trixie like the sandbox)"
+image = "node:$VERSION-trixie-slim"
+version = '[0-9]+(\.[0-9]+){0,2}'
+# npm and npx are symlinks in the image, so they are recreated with links.
+copy = [
+  { from = "/usr/local/bin/node", to = "/usr/local/bin/node" },
+  { from = "/usr/local/lib/node_modules/npm", to = "/usr/local/lib/node_modules/npm" },
+]
+links = [
+  { target = "/usr/local/lib/node_modules/npm/bin/npm-cli.js", to = "/usr/local/bin/npm" },
+  { target = "/usr/local/lib/node_modules/npm/bin/npx-cli.js", to = "/usr/local/bin/npx" },
+]
+mounts = ["node_modules"]
+# npm's "new version, run npm install -g npm" notice: the agent must not act on it.
+env = { NPM_CONFIG_UPDATE_NOTIFIER = "false" }
+context = [
+  "Node.js $VERSION is the project's Node (`node`, `npm`, `npx`).",
+  "`./node_modules` is a sandbox-only folder mounted over the user's: what you install there never reaches the host. Before installing, check `mountpoint -q node_modules`; if it is not mounted, stop and tell the user.",
+  "Install with `npm install` / `npm install <pkg>` only. Never `npm install -g`: use `npx`. Never edit files in `node_modules` by hand.",
+  "npm holds back packages' install scripts until they are approved: never run `npm install-scripts approve` (or change `allowScripts`) without asking the user first.",
+  "After adding, removing or upgrading a package, tell the user to run `npm install` on the host so their node_modules matches `package-lock.json`.",
+]
+
+# npm ships with Node.js, so the npm registry comes with the interpreter (download only).
+[javascript.network]
+get = [{ host = "registry.npmjs.org:443" }]
+head = [{ host = "registry.npmjs.org:443" }]
