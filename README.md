@@ -12,7 +12,7 @@ Both fit. Chol puts your coding agent in a sandbox. When it is time to rebuild t
 sandbox, Chol removes it and brings it back from one config file, with the agent's
 memory restored.
 
-Claude Code (or Codex) running in a Docker Sandbox: a microVM with its own kernel,
+Claude Code running in a Docker Sandbox: a microVM with its own kernel,
 a default-deny network, one read-write mount (the project), and credentials kept
 on the host. `chol` creates and manages that sandbox from one config file,
 `chol.toml`, at the root of the project.
@@ -156,9 +156,13 @@ Restarts the sbx daemon, so running sandboxes are interrupted.
 ## 2. Create the sandbox (once)
 
 ```bash
-chol create                  # Claude Code
-chol create --agent codex    # or Codex
+chol create
 ```
+
+The agent is Claude Code (`[project.agents] enabled = ["claude"]`, the default; the
+only agent for now). The rules it needs beyond what its sbx kit allows, such as its
+updates, come from `lib/agents/claude.toml` and are added automatically: no need to
+list them in your config.
 
 Generates the kit on the host (`~/.local/share/chol/kits/<project>/`, outside the
 project), creates the sandbox, asks for the GitHub token (stored for this sandbox

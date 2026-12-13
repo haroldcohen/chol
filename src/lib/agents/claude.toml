@@ -1,0 +1,16 @@
+# Register of agents: "claude" (Claude Code).
+# A config enables agents with [project.agents] enabled = ["claude"] (the default).
+# Only what the agent needs beyond what its sbx kit already allows: the claude kit
+# allows api.anthropic.com, downloads.claude.ai, platform.claude.com, claude.com,
+# mcp-proxy.anthropic.com and bridge.claudeusercontent.com (all :443).
+# [claude.network]: allow rules, one list per method (as in a config's
+# [policy.network.http.rules.allow]).
+
+[claude]
+description = "Claude Code"
+
+# Claude Code updates itself from Anthropic's bucket: that bucket only, download only.
+[claude.network]
+get = [
+  { host = "storage.googleapis.com:443", path = "/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/**" },
+]

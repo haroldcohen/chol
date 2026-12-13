@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chol create [--config FILE] [--agent claude|codex]: create and configure the
+# chol create [--config FILE]: create and configure the
 # project's sandbox. Run once, from the host, in the project (git repository).
 #
 # Host safety: no git command runs in the project (remote and identity untouched;
@@ -8,27 +8,20 @@
 # If anything fails, the sandbox is removed.
 set -euo pipefail
 
-CHOL_USAGE="chol create [--config FILE] [--agent claude|codex]"
+CHOL_USAGE="chol create [--config FILE]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
-AGENT="claude"
-config_args=()
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --agent)   [[ $# -ge 2 ]] || chol_die "--agent needs a value"; AGENT="$2"; shift 2 ;;
-    --agent=*) AGENT="${1#--agent=}"; shift ;;
-    *)         config_args+=("$1"); shift ;;
-  esac
-done
-[[ "$AGENT" == "claude" || "$AGENT" == "codex" ]] || chol_die "unknown agent '${AGENT}': use claude or codex."
-chol_parse_config_args ${config_args[@]+"${config_args[@]}"}
+chol_parse_config_args "$@"
 chol_load_config
 chol_require_config_in_project
 chol_require_sbx
 
 SANDBOX="$CHOL_SANDBOX"
 PROJECT_DIR="$(chol_project_root)"
+# The agent the sandbox runs: [project.agents] enabled (only claude for now).
+chol_project_value agent AGENT
+[[ "$AGENT" == "claude" ]] || chol_die "unsupported agent '${AGENT}': only claude for now."
 chol_project_value vcs_provider VCS_PROVIDER
 chol_project_value repo_url REPO_URL
 chol_project_value repo_slug REPO_SLUG

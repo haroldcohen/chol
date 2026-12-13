@@ -158,6 +158,10 @@ KIT_DEV_KITS_MARKER = "<!-- @KIT:DEV-KITS@ -->"
 KIT_LIFECYCLE_MARKER = "# @KIT:LIFECYCLE@"
 
 DEV_KITS_REGISTER = SMART_REGISTERS / "dev_kits"
+# Agents: what each agent needs beyond what its sbx kit already allows (one file per agent).
+AGENTS_REGISTER = Path(__file__).resolve().parent / "agents"
+AGENT_KEYS = ("description", "network")
+DEFAULT_AGENTS = ("claude",)
 VERSION_VARIABLE = "$VERSION"
 DEV_KIT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 DEV_KIT_SAMPLE_VERSION = "0"
@@ -306,6 +310,16 @@ class SandboxConfig:
     websearch_bundles: tuple[str, ...] = ()
     denied_networks: tuple[str, ...] = ()
     dev_kits: tuple[DevKitChoice, ...] = ()
+    agents: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Agent:
+    """An agent of the agents register: the rules it needs beyond its sbx kit's."""
+
+    name: str
+    description: str
+    network: NetworkPolicy
 
 
 @dataclass(frozen=True)
@@ -445,6 +459,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         websearch_bundles=unique(chain(first.config.websearch_bundles, second.config.websearch_bundles)),
         denied_networks=unique(chain(first.config.denied_networks, second.config.denied_networks)),
         dev_kits=unique(chain(first.config.dev_kits, second.config.dev_kits)),
+        agents=unique(chain(first.config.agents, second.config.agents)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -944,8 +959,23 @@ def identity_without_vcs(vcs: Table, claude: Table, context: Context) -> Problem
     return ()
 
 
+def parse_agents_enabled(agents: Table, context: Context) -> Parsed:
+    """[project.agents] enabled = ["claude"]: the agents of the sandbox (checked against the register later)."""
+    if "enabled" not in agents:
+        return Parsed(SandboxConfig(), ())
+    names, list_problems = child_list(agents, "enabled", context)
+    name_problems = flatten(
+        context.at("enabled").at(i).problem(f"invalid agent {name!r}: lowercase letters, digits and '-'")
+        for i, name in enumerate(names)
+        if not isinstance(name, str) or not TOOL_NAME.fullmatch(name)
+    )
+    empty = context.at("enabled").problem("at least one agent") if not names and not list_problems else ()
+    problems = list_problems + name_problems + empty
+    return Parsed(SandboxConfig(agents=() if problems else tuple(unique(names))), problems)
+
+
 def parse_project(project: Table, context: Context) -> Parsed:
-    """[project]: name (read separately), git.repository, agents.claude.{git,permissions}."""
+    """[project]: name (read separately), git.repository, agents.enabled, agents.claude.{git,permissions}."""
     vcs, vcs_problems = child_table(project, "vcs", context)
     tools, tools_problems = child_table(project, "tools", context)
     agents, agents_problems = child_table(project, "agents", context)
@@ -959,7 +989,7 @@ def parse_project(project: Table, context: Context) -> Parsed:
         + tools_problems
         + identity_without_vcs(vcs, claude, claude_ctx)
         + agents_problems
-        + unknown_keys(agents, ("claude",), context.at("agents"))
+        + unknown_keys(agents, ("enabled", "claude"), context.at("agents"))
         + claude_problems
         + unknown_keys(claude, ("git", "permissions"), claude_ctx)
         + agent_git_problems
@@ -970,6 +1000,7 @@ def parse_project(project: Table, context: Context) -> Parsed:
             structure,
             parse_vcs(vcs, context.at("vcs")),
             parse_tools_request(tools, context.at("tools")),
+            parse_agents_enabled(agents, context.at("agents")),
             parse_agent_git(agent_git, claude_ctx.at("git")),
             parse_claude(permissions, claude_ctx.at("permissions")),
         )
@@ -1770,6 +1801,46 @@ def parse_dev_kit_file(source: str, language: str, document: Table) -> tuple[tup
     return (kit,), ()
 
 
+def parse_agent_file(source: str, name: str, document: Table) -> tuple[tuple[Agent, ...], Problems]:
+    """An agents register file: holds [<its file name>] with description and [<name>.network] (allow rules)."""
+    context = Context(source, "")
+    if not TOOL_NAME.fullmatch(name):
+        return (), context.problem(f"invalid agent {name!r}: lowercase letters, digits and '-'")
+    others = flatten(
+        context.at(key).problem(f"an agents file holds only its own agent {name!r}") for key in document if key != name
+    )
+    table, table_problems = child_table(document, name, context)
+    entry_ctx = context.at(name)
+    description = table.get("description")
+    network_table, network_table_problems = child_table(table, "network", entry_ctx)
+    network = parse_http_decision(network_table, "allow", entry_ctx.at("network"))
+    problems = (
+        others
+        + (context.problem(f"no [{name}] in its file") if name not in document else ())
+        + table_problems
+        + unknown_keys(table, AGENT_KEYS, entry_ctx)
+        + (entry_ctx.at("description").problem("must be a string") if not isinstance(description, str) else ())
+        + network_table_problems
+        + network.problems
+    )
+    if problems:
+        return (), problems
+    return (Agent(name, description, network.config.network),), ()
+
+
+def with_agents(agents: tuple[Agent, ...], parsed: Parsed) -> Parsed:
+    """The enabled agents (default: claude), each known to the register, with the rules they need."""
+    known = {agent.name: agent for agent in agents}
+    enabled = parsed.config.agents or DEFAULT_AGENTS
+    context = Context("merged config", "project.agents.enabled")
+    supported = ", ".join(sorted(known))
+    unknown = flatten(
+        context.problem(f"unknown agent {name!r} (supported: {supported})") for name in enabled if name not in known
+    )
+    network = reduce(merge_network, (known[name].network for name in enabled if name in known), parsed.config.network)
+    return Parsed(replace(parsed.config, agents=enabled, network=network), parsed.problems + unknown)
+
+
 def chosen_part(kit: DevKit, choice: DevKitChoice) -> DevKitPart | None:
     """The register part a [smart.dev-kits] value names (None: unknown component)."""
     if choice.component:
@@ -2331,6 +2402,15 @@ def read_bundles(folder: Path, sites: Register) -> tuple[tuple[Bundle, ...], Pro
     return flatten(bundles for bundles, _ in parts), flatten(problems for _, problems in parts)
 
 
+def read_agents(folder: Path) -> tuple[tuple[Agent, ...], Problems]:
+    """The agents of every agents register file in a folder (*.toml, the file name is the agent)."""
+    files = sorted(folder.glob("*.toml"))
+    if not files:
+        raise ConfigError(f"no agents register file in {folder}")
+    parts = tuple(parse_agent_file(str(path), path.stem, read_toml(path)) for path in files)
+    return flatten(agents for agents, _ in parts), flatten(problems for _, problems in parts)
+
+
 def read_network_groups(folder: Path) -> tuple[tuple[NetworkGroup, ...], Problems]:
     """The groups of every networks register file in a folder (*.toml, the file name is the key)."""
     files = sorted(folder.glob("*.toml"))
@@ -2392,6 +2472,7 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
     catalog: Catalog,
     smart: SmartRegisters,
     guard: Parsed,
+    agents: tuple[Agent, ...] = (),
 ) -> Parsed:
     """Required Claude permissions + config guard + base TOML + config + tool and smart rules, merged and checked."""
     base_claude = Parsed(SandboxConfig(claude=claude_permissions_of(required_claude)), ())
@@ -2402,6 +2483,7 @@ def load_config(  # pylint: disable=too-many-arguments,too-many-positional-argum
         combine,
         partial(with_tools, catalog),
         partial(with_dev_kits, smart.dev_kits),
+        partial(with_agents, agents),
         with_vcs,
         partial(with_networks, smart.networks),
         partial(with_smart, smart.websearch),
@@ -2467,13 +2549,14 @@ def load_project(  # pylint: disable=too-many-locals
     bundles, bundle_problems = read_bundles(SAFE_WEBSEARCH_BUNDLES, register)
     groups, group_problems = read_network_groups(NETWORKS_REGISTER)
     dev_kits, dev_kit_problems = read_dev_kits(DEV_KITS_REGISTER)
+    agents, agent_problems = read_agents(AGENTS_REGISTER)
     raw_config = read_toml(config)
     with_project = substituted({PROJECT_VARIABLE: project}, raw_config)
     variables = {PROJECT_VARIABLE: project, **repository_variables(with_project)}
     variable_problems = undefined_variable_problems(str(config), raw_config, variables)
     smart = SmartRegisters(Websearch(register, bundles), groups, dev_kits)
     guard = config_guard(config_project_path)
-    parsed = load_config(base, config, variables, claude_policy.required, catalog, smart, guard)
+    parsed = load_config(base, config, variables, claude_policy.required, catalog, smart, guard, agents)
     forbidden = forbidden_permission_problems(parsed.config.claude, claude_policy.forbidden)
     valid_kits = not (parsed.problems or dev_kit_problems)
     kit_tools = dev_kit_tools(dev_kits, parsed.config.dev_kits) if valid_kits else ()
@@ -2484,6 +2567,7 @@ def load_project(  # pylint: disable=too-many-locals
         + bundle_problems
         + group_problems
         + dev_kit_problems
+        + agent_problems
         + variable_problems
         + parsed.problems
         + forbidden
@@ -2533,12 +2617,13 @@ def network_rule_entries(policy: NetworkPolicy) -> tuple[str, ...]:
     )
 
 
-def project_entries(project: ProjectSettings, name: str) -> tuple[str, ...]:
+def project_entries(project: ProjectSettings, name: str, agents: tuple[str, ...] = ()) -> tuple[str, ...]:
     """The "key=value" entries of the project settings (all present once missing_project_settings passed)."""
     repository = project.repository or Repository("", "")
     github = project.vcs_provider == "github"
     return (
         f"name={name}",
+        f"agent={agents[0] if agents else DEFAULT_AGENTS[0]}",
         f"vcs_provider={project.vcs_provider or 'none'}",
         f"repo_url={repository.url}",
         f"repo_slug={repository.slug}",
@@ -2577,6 +2662,7 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
     repository = project.repository.url if github and project.repository else ""
     return (
         *chain.from_iterable(map(tool_build_entries, project_tools(loaded))),
+        f"agents: {', '.join(loaded.config.agents)}",
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
         *(f"env: {entry}" for entry in loaded.dev_kit_env),
@@ -2592,7 +2678,7 @@ def kit_templates() -> tuple[str, ...]:
 
 
 QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
-    "project": lambda loaded: project_entries(loaded.config.project, loaded.name),
+    "project": lambda loaded: project_entries(loaded.config.project, loaded.name, loaded.config.agents),
     "allow-hosts": lambda loaded: tuple(chain(loaded.config.network.allow_hosts, loaded.config.network.allow_networks)),
     "deny-hosts": lambda loaded: tuple(chain(loaded.config.network.deny_hosts, loaded.config.network.deny_networks)),
     "http-rules": lambda loaded: tuple(map(http_rule_entry, loaded.config.network.http_rules)),
