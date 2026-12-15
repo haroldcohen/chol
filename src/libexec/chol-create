@@ -75,6 +75,11 @@ skills=0
 chol_skills_plan "$SKILLS_PLAN" || skills=$?
 [[ "$skills" == 1 ]] && chol_die "cannot read the skills of the config."
 if [[ "$skills" == 2 ]]; then
+  # Unpinned skills: red warning and a confirmation (no sandbox exists yet)
+  if chol_skills_unpinned_warning "$SKILLS_PLAN"; then
+    chol_confirm "Install these unpinned skills?" \
+      || chol_die "cancelled: nothing created. Pin the skills' commits in ${CHOL_CONFIG}, or accept them."
+  fi
   chol_skills_apply "$SKILLS_PLAN" || chol_die "skills not installed."
 fi
 rm -f "$SKILLS_PLAN"

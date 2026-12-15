@@ -29,6 +29,8 @@ chol_skills_plan "$skills_plan" || skills=$?
 [[ "$skills" == 1 ]] && exit 1
 
 if [[ "$network" == 2 || "$skills" == 2 ]]; then
+  # Unpinned skills: red warning, then the same single confirmation
+  [[ "$skills" == 2 ]] && chol_skills_unpinned_warning "$skills_plan" || true
   chol_confirm || { echo "Cancelled: nothing applied."; exit 3; }
   if [[ "$network" == 2 ]]; then
     python3 -I "${CHOL_CHECKERS}/sbx_state.py" apply "$CHOL_SANDBOX" --rules "$rules" --yes || exit 1

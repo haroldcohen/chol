@@ -14,7 +14,8 @@ the default branch).
 
 plan prints, for each skill, whether its folder matches the commit's files, is missing
 (+) or differs (~, with the files added, removed or changed), and writes the skills to
-install to PLAN_FILE (name|owner/repo|path|commit, the commit resolved). Exit code 0 in
+install to PLAN_FILE (name|owner/repo|path|commit|pinned, the commit resolved; "latest"
+instead of "pinned" when the config gives no commit: chol apply and create warn first). Exit code 0 in
 sync, 2 differences, 1 error. apply installs PLAN_FILE's skills at exactly those
 commits: what plan showed, even if a branch moved in between. Skills removed from the
 config are left in place.
@@ -48,6 +49,8 @@ SKILL_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 SKILL_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 LATEST = "HEAD"
+# Plan file: each entry ends with how its commit was chosen (the config's, or the latest)
+PINNED, UNPINNED = "pinned", "latest"
 ARCHIVE_HOST = "codeload.github.com"
 ARCHIVE_URL = "https://" + ARCHIVE_HOST + "/{repo}/tar.gz/{commit}"
 SKILLS_FOLDER = (".claude", "skills")
@@ -108,9 +111,17 @@ def parse_entry(entry: str, commit_required: bool) -> Skill:
     return Skill(name, repo, path, commit)
 
 
-def entry_of(skill: Skill) -> str:
-    """The "name|owner/repo|path|commit" form."""
-    return f"{skill.name}|{skill.repo}|{skill.path}|{skill.commit}"
+def plan_entry(skill: Skill, pinned: bool) -> str:
+    """A plan file entry: "name|owner/repo|path|commit|pinned" (or "|latest": no commit in the config)."""
+    return f"{skill.name}|{skill.repo}|{skill.path}|{skill.commit}|{PINNED if pinned else UNPINNED}"
+
+
+def parse_plan_entry(entry: str) -> Skill:
+    """A plan file entry, checked again: its commit must be resolved."""
+    head, _, origin = entry.rpartition("|")
+    if origin not in (PINNED, UNPINNED):
+        raise SkillError(f"invalid plan entry {entry!r}")
+    return parse_entry(head, commit_required=True)
 
 
 def differences(installed: Files, wanted: Files) -> tuple[str, ...]:
@@ -327,29 +338,34 @@ def install(skills_fd: int, name: str, files: Files) -> None:
 # --- Commands ----------------------------------------------------------------------
 
 
-def read_entries(path: str, commit_required: bool) -> tuple[Skill, ...]:
-    """The skills of a NUL-separated entries file."""
+def read_entries(path: str) -> tuple[str, ...]:
+    """The entries of a NUL-separated file."""
     with open(path, "rb") as handle:
         raw = handle.read().decode("utf-8")
-    return tuple(parse_entry(entry, commit_required) for entry in raw.split("\0") if entry)
+    return tuple(entry for entry in raw.split("\0") if entry)
 
 
 def plan_skill(skills_fd: int | None, skill: Skill) -> tuple[Skill | None, tuple[str, ...]]:
-    """The skill to install (its commit resolved, None if in sync) and the lines describing it."""
+    """The skill to install (its commit resolved, None if in sync) and the lines describing it.
+    A skill without a commit in the config is marked "(latest, not pinned)"."""
     commit, wanted = fetch(skill)
     resolved = Skill(skill.name, skill.repo, skill.path, commit)
     installed = installed_files(skills_fd, skill.name)
     where = f".claude/skills/{skill.name}"
     if installed == wanted:
         return None, ()
+    unpinned = "" if skill.commit else " (latest, not pinned)"
     if installed is None:
-        return resolved, (f"+ skill {skill.name}: {resolved.label()} -> {where}",)
-    return resolved, (f"~ skill {skill.name}: {where} differs from {resolved.label()}", *differences(installed, wanted))
+        return resolved, (f"+ skill {skill.name}: {resolved.label()}{unpinned} -> {where}",)
+    return resolved, (
+        f"~ skill {skill.name}: {where} differs from {resolved.label()}{unpinned}",
+        *differences(installed, wanted),
+    )
 
 
 def plan_command(project_root: str, skills_file: str, plan_file: str) -> int:
     """`plan`: print the skills to install or update, write them to plan_file."""
-    skills = read_entries(skills_file, commit_required=False)
+    skills = tuple(parse_entry(entry, commit_required=False) for entry in read_entries(skills_file))
     root_fd = open_project(project_root)
     try:
         skills_fd = skills_folder(root_fd, create=False)
@@ -360,9 +376,9 @@ def plan_command(project_root: str, skills_file: str, plan_file: str) -> int:
                 os.close(skills_fd)
     finally:
         os.close(root_fd)
-    changes = tuple(skill for skill, _ in planned if skill is not None)
+    changes = tuple((resolved, bool(skill.commit)) for skill, (resolved, _) in zip(skills, planned) if resolved)
     with open(plan_file, "wb") as handle:
-        handle.write(b"".join(entry_of(skill).encode() + b"\0" for skill in changes))
+        handle.write(b"".join(plan_entry(skill, pinned).encode() + b"\0" for skill, pinned in changes))
     for _, lines in planned:
         if lines:
             print("\n".join(lines))
@@ -377,7 +393,7 @@ def plan_command(project_root: str, skills_file: str, plan_file: str) -> int:
 
 def apply_command(project_root: str, plan_file: str) -> int:
     """`apply`: install the planned skills at their resolved commits."""
-    skills = read_entries(plan_file, commit_required=True)
+    skills = tuple(map(parse_plan_entry, read_entries(plan_file)))
     if not skills:
         return 0
     # Every skill is downloaded and checked before the project is touched.

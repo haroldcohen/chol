@@ -244,10 +244,38 @@ chol_skills_apply() {
   python3 -I "${CHOL_LIB}/install_skills.py" apply "$(chol_project_root)" "$1"
 }
 
-# Ask on the terminal; anything but y/yes cancels.
+# Red warning (stderr) for the skills of the plan file $1 that the config does not pin to
+# a commit (entries ending in "|latest"). Returns 0 if there are any, 1 if none.
+chol_skills_unpinned_warning() {
+  local entries entry name repo path commit red="" reset=""
+  local -a unpinned=()
+  mapfile -d '' -t entries < "$1"
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    [[ "$entry" == *"|latest" ]] || continue
+    IFS='|' read -r name repo path commit _ <<<"$entry"
+    unpinned+=("${name}: ${repo}${path:+ ${path}}, latest commit ${commit:0:12}")
+  done
+  (( ${#unpinned[@]} )) || return 1
+  [[ -t 2 ]] && { red=$'\033[1;31m'; reset=$'\033[0m'; }
+  {
+    printf '%s' "$red"
+    echo "WARNING: these skills are NOT pinned to a commit: they install whatever their repository holds today."
+    for entry in "${unpinned[@]}"; do
+      echo "  - ${entry}"
+    done
+    echo "A skill is instructions your agent follows. Unpinned, whoever controls its repository (its"
+    echo "owner, or anyone who takes it over) decides what your agent is told, and the next chol apply"
+    echo "or chol create can bring a new version. Read the skill before accepting, and pin it:"
+    echo "commit = \"<full commit id>\" in [smart.agents.skills] of ${CHOL_CONFIG}."
+    printf '%s' "$reset"
+  } >&2
+  return 0
+}
+
+# Ask on the terminal ($1: the question, "Apply these changes?" by default); anything but y/yes cancels.
 chol_confirm() {
   local answer=""
-  { printf 'Apply these changes? [y/N] ' > /dev/tty && read -r answer < /dev/tty; } 2>/dev/null \
+  { printf '%s [y/N] ' "${1:-Apply these changes?}" > /dev/tty && read -r answer < /dev/tty; } 2>/dev/null \
     || { echo "No terminal to confirm on: nothing applied." >&2; return 1; }
   [[ "${answer,,}" == y || "${answer,,}" == yes ]]
 }

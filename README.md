@@ -174,7 +174,9 @@ chol apply   # shows the plan, asks once, applies the rules and installs the ski
 ```
 
 `chol apply` installs exactly the commits `chol plan` showed, and `chol create`
-installs the skills before creating the sandbox. A skill following the latest commit
+installs the skills before creating the sandbox. A skill about to be installed without
+a pinned commit gets a red warning, and a confirmation (y/N): `chol apply` asks it with
+its own, `chol create` asks it before creating anything. A skill following the latest commit
 shows up in `chol plan` when its repository changes; so does a local edit. Skills are
 instructions for the agent from a third party: read them before use, and the changes
 before committing them (`git diff`). The download runs on the host (from
