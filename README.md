@@ -145,6 +145,45 @@ A tool that needs a dev-kit says so: `pre-commit` needs `uv`, and the config is
 rejected until `[smart.dev-kits.python]` sets it. Python and JavaScript for now;
 more languages will follow. Changing a dev-kit needs a recreate (`chol plan` shows it).
 
+## Skills
+
+`[smart.agents.skills]` installs Claude Code skills from public GitHub repositories,
+listed by repository: `owner.repo = [{ path = "path/skill-dir", commit = "" }, ...]`.
+
+```toml
+[smart.agents.skills]
+# https://github.com/anthropics/skills/tree/main/skills/pdf
+anthropics.skills = [
+ {path = "skills/pdf", commit = ""},
+]
+obra.superpowers = [
+ {path = "skills/verification-before-completion", commit = ""},
+]
+```
+
+Each skill lands in `.claude/skills/<skill-dir>/` (`path = "."` takes a skill at the
+repository root, named after the repository). `commit` is optional: empty, the skill
+follows the latest commit of the repository's default branch; a full commit id
+(40 characters) fixes it.
+
+Skills go through `chol plan` and `chol apply`, with the network rules:
+
+```bash
+chol plan    # + skill to install, ~ skill that differs (files added, removed, changed)
+chol apply   # shows the plan, asks once, applies the rules and installs the skills
+```
+
+`chol apply` installs exactly the commits `chol plan` showed, and `chol create`
+installs the skills before creating the sandbox. A skill following the latest commit
+shows up in `chol plan` when its repository changes; so does a local edit. Skills are
+instructions for the agent from a third party: read them before use, and the changes
+before committing them (`git diff`). The download runs on the host (from
+`codeload.github.com`): the sandbox needs no network rule for it. Skills stay in the
+project after `chol destroy`, and a skill removed from the config is left in place. The
+agent is denied editing `.claude/skills/<name>/`: add the rules `chol settings` prints
+to `.claude/settings.json`.
+Skills that need tools (a CLI, a language package) will come later, from a register.
+
 ## 1. Host settings (once per machine)
 
 ```bash
@@ -165,7 +204,7 @@ updates, come from `lib/agents/claude.toml` and are added automatically: no need
 list them in your config.
 
 Generates the kit on the host (`~/.local/share/chol/kits/<project>/`, outside the
-project), creates the sandbox, asks for the GitHub token (stored for this sandbox
+project), copies the skills of `[smart.agents.skills]` into the project, creates the sandbox, asks for the GitHub token (stored for this sandbox
 only), sets the agent's git identity and the SSH-to-HTTPS rewrite inside the sandbox,
 restores Claude's memory from the latest backup (if any), applies the network rules,
 installs the tools listed in `[project.tools]` and runs `chol verify`. If any step
@@ -219,8 +258,8 @@ Run `chol settings` again after changing the permissions, and update
 Edit `chol.toml`, then:
 
 ```bash
-chol plan     # what would change: + added, - removed (reads only)
-chol apply    # shows the plan, asks, applies, checks again
+chol plan     # what would change: + added, - removed, ~ skill that differs (reads only)
+chol apply    # shows the plan, asks, applies (network rules and skills), checks again
 ```
 
 Only this sandbox's own local rules are managed: global, org and kit rules are listed,

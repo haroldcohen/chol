@@ -226,3 +226,28 @@ chol_build_report() {
   esac
   return "$status"
 }
+
+# --- Skills ([smart.agents.skills]): the project's .claude/skills/, on the host ----------
+
+# Print the skills to install or update (downloads them) and write them to the plan file
+# $1 (install_skills.py plan). Returns 0 in sync, 2 differences, 1 error.
+chol_skills_plan() {
+  local skills status=0
+  skills="$(chol_query_file skills)" || return 1
+  python3 -I "${CHOL_LIB}/install_skills.py" plan "$(chol_project_root)" "$skills" "$1" || status=$?
+  rm -f "$skills"
+  return "$status"
+}
+
+# Install the skills of the plan file $1, at the commits the plan resolved.
+chol_skills_apply() {
+  python3 -I "${CHOL_LIB}/install_skills.py" apply "$(chol_project_root)" "$1"
+}
+
+# Ask on the terminal; anything but y/yes cancels.
+chol_confirm() {
+  local answer=""
+  { printf 'Apply these changes? [y/N] ' > /dev/tty && read -r answer < /dev/tty; } 2>/dev/null \
+    || { echo "No terminal to confirm on: nothing applied." >&2; return 1; }
+  [[ "${answer,,}" == y || "${answer,,}" == yes ]]
+}

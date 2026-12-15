@@ -65,6 +65,20 @@ rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 chol_smart_warnings
 
+# Skills ([smart.agents.skills]): downloaded on the host into .claude/skills/, before
+# the sandbox exists (a failure leaves nothing to clean up). No confirmation, as for
+# the network rules: the plan is printed, then applied.
+echo "== Skills"
+SKILLS_PLAN="$(mktemp "${TMPDIR:-/tmp}/chol-skills-plan.XXXXXX")"
+trap 'rm -f "$rules" "$SKILLS_PLAN"' EXIT
+skills=0
+chol_skills_plan "$SKILLS_PLAN" || skills=$?
+[[ "$skills" == 1 ]] && chol_die "cannot read the skills of the config."
+if [[ "$skills" == 2 ]]; then
+  chol_skills_apply "$SKILLS_PLAN" || chol_die "skills not installed."
+fi
+rm -f "$SKILLS_PLAN"
+
 # Sandbox environment variables: the dev-kits' (render_config.py query env, names
 # [A-Z_][A-Z0-9_]*), then the project's optional .sbx/<project>/env (KEY=value per
 # line, no secrets), which wins when both set the same name.

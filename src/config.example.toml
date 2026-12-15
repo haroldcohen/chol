@@ -48,6 +48,21 @@ allow = []
 ask = []
 deny = []
 
+# Skills, by public GitHub repository: owner.repo = [{ path = "path/skill-dir", commit = "" }]
+#   path    the folder holding SKILL.md ("." = the repository root, the skill is then
+#           named after the repository); quote a repo with a dot: owner."my.repo"
+#   commit  optional: "" follows the latest commit of the default branch, a full
+#           commit id (40 characters) fixes it
+# chol plan shows the skills to install or update (on the host, no sandbox network
+# rule), chol apply and chol create copy them to .claude/skills/<skill-dir>/ in the
+# project. The agent is denied editing them. Skills are instructions for the agent
+# from a third party: read them, and their changes, before committing them.
+[smart.agents.skills]
+obra.superpowers = [
+ {path = "skills/verification-before-completion", commit = "3be5aad3dd2400ef23b15680969f4bcd3b6d7b8b"},
+]
+
+
 # Smart: higher-level options, turned into network rules by chol.
 # networks: groups of hosts and IP ranges to deny, by key, from the register
 # lib/smart_registers/networks/ ("deny" is the only value). A key left out keeps

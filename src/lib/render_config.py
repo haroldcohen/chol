@@ -46,6 +46,11 @@ uv = "0.9.0" (a component). Each version must match the register's format; the
 chosen parts become image tools ($VERSION replaced as plain text, pinned by digest),
 and a component adds the language's public registry rules (download only). An
 unknown language, component or version fails.
+[smart.agents.skills] lists skills by GitHub repository: owner.repo = [{ path = "skills/pdf",
+commit = "<40 hex>" }] ("." = the repository root; commit optional, empty = the latest commit
+of the default branch). chol plan / apply / create copy each to .claude/skills/<name>/ (name:
+the folder's last segment, or the repo for "."); the agent is denied editing that folder
+(Edit(./.claude/skills/<name>/**)).
 `query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
@@ -57,6 +62,7 @@ unknown language, component or version fails.
     tools                name|kind|spec|command, dependencies first (kind: uv, go, image)
     networks-not-denied  key|description of the smart.networks keys left out
     env                  NAME=value sandbox variables of the chosen dev-kits (chol create)
+    skills               name|owner/repo|path|commit of the [smart.agents.skills] ("" = root, latest)
     build                what chol create fixes in the sandbox (tools, vcs, git identity, kit
                          templates), readable entries: a change needs a recreate
     claude-settings      the .claude/settings.json to write: required and recommended settings
@@ -183,6 +189,15 @@ MOUNT_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-
 MOUNTS_ROOT = "/home/agent/.chol-mounts"
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 ENV_VALUE = re.compile(r"[A-Za-z0-9._/:,@+=-]*")
+# smart.agents.skills: skills copied from GitHub into the project's .claude/skills/ (chol plan, apply, create)
+SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+GITHUB_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+GITHUB_REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
+SKILL_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
+SKILL_ROOT = "."
+GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
+SKILL_KEYS = ("path", "commit")
+SKILLS_FOLDER = ".claude/skills"
 # --- Functional helpers -------------------------------------------------------
 
 
@@ -311,6 +326,18 @@ class SandboxConfig:
     denied_networks: tuple[str, ...] = ()
     dev_kits: tuple[DevKitChoice, ...] = ()
     agents: tuple[str, ...] = ()
+    skills: tuple[Skill, ...] = ()
+
+
+@dataclass(frozen=True)
+class Skill:
+    """A [smart.agents.skills] entry: a folder of a GitHub repository ("" = the root), at a
+    commit ("" = the latest commit of the default branch)."""
+
+    name: str
+    repo: str
+    path: str
+    commit: str = ""
 
 
 @dataclass(frozen=True)
@@ -460,6 +487,7 @@ def merge_parsed(first: Parsed, second: Parsed) -> Parsed:
         denied_networks=unique(chain(first.config.denied_networks, second.config.denied_networks)),
         dev_kits=unique(chain(first.config.dev_kits, second.config.dev_kits)),
         agents=unique(chain(first.config.agents, second.config.agents)),
+        skills=unique(chain(first.config.skills, second.config.skills)),
     )
     return Parsed(config, first.problems + second.problems)
 
@@ -922,8 +950,89 @@ def parse_smart_dev_kits(dev_kits: Table, context: Context) -> Parsed:
     return combine(parse_dev_kit_language(language, table, context.at(language)) for language, table in dev_kits.items())
 
 
+def skill_of(owner: str, repo: str, entry: Any, context: Context) -> tuple[Skill | None, Problems]:
+    """One entry of owner.repo = [...]: { path = "a/b/skill-dir" (named skill-dir) or "." (named
+    after the repo), commit = "<40 hex>" (optional, "" = the latest commit) }."""
+    if not isinstance(entry, Mapping):
+        return None, context.problem('must be a table: { path = "skills/pdf", commit = "" }')
+    keys = unknown_keys(entry, SKILL_KEYS, context)
+    path, commit = entry.get("path"), entry.get("commit", "")
+    if commit != "" and not (isinstance(commit, str) and GIT_COMMIT.fullmatch(commit)):
+        keys += context.at("commit").problem(
+            f'invalid commit {commit!r}: the full commit id (40 lowercase hex characters), or "" for the latest'
+        )
+    if path is None:
+        return None, keys + context.at("path").problem('required: the folder holding SKILL.md ("." = the repository root)')
+    if keys:
+        return None, keys
+    context = context.at("path")
+    root = path == SKILL_ROOT
+    if not root and not (
+        isinstance(path, str) and SKILL_PATH.fullmatch(path) and not any(part in (".", "..") for part in path.split("/"))
+    ):
+        return None, context.problem(
+            f'invalid path {path!r}: the folder holding SKILL.md, like "skills/pdf" ("." = the repository root), no ..'
+        )
+    name = repo if root else path.rsplit("/", 1)[-1]
+    if not SKILL_NAME.fullmatch(name):
+        return None, context.problem(
+            f"skill name {name!r} (the folder's last segment): lowercase letters, digits and '-', 64 at most"
+        )
+    return Skill(name, f"{owner}/{repo}", "" if root else path, commit), ()
+
+
+def parse_skill_repo(owner: str, repo: str, paths: Any, context: Context) -> tuple[tuple[Skill, ...], Problems]:
+    """owner.repo = [{ path = "path/skill-dir", commit = "" }, ...]."""
+    if not GITHUB_REPO.fullmatch(repo) or repo in (".", ".."):
+        return (), context.problem(f"invalid GitHub repository name {repo!r}")
+    if not isinstance(paths, list) or not paths:
+        return (), context.problem('must be a list of skills, like [{ path = "skills/pdf", commit = "" }]')
+    results = tuple(skill_of(owner, repo, path, context.at(i)) for i, path in enumerate(paths))
+    return tuple(skill for skill, _ in results if skill), flatten(problems for _, problems in results)
+
+
+def parse_skill_owner(owner: str, repos: Any, context: Context) -> tuple[tuple[Skill, ...], Problems]:
+    """owner = { repo = [...], ... } (written owner.repo = [...])."""
+    if not GITHUB_OWNER.fullmatch(owner):
+        return (), context.problem(f"invalid GitHub owner {owner!r}")
+    if not isinstance(repos, Mapping):
+        return (), context.problem('must be written owner.repo = [{ path = "skills/pdf", commit = "" }]')
+    results = tuple(parse_skill_repo(owner, repo, paths, context.at(repo)) for repo, paths in repos.items())
+    return flatten(skills for skills, _ in results), flatten(problems for _, problems in results)
+
+
+def duplicate_skill_problems(skills: tuple[Skill, ...], context: Context) -> Problems:
+    """Two skills must not land in the same .claude/skills/<name>/ folder."""
+    names = tuple(skill.name for skill in skills)
+    return flatten(
+        context.problem(f"two skills named {name!r} (.claude/skills/{name}/): keep one")
+        for name in unique(n for n in names if names.count(n) > 1)
+    )
+
+
+def parse_smart_agents(agents: Table, context: Context) -> Parsed:
+    """[smart.agents]: skills, owner.repo = [{ path, commit }, ...]. Each skill goes to
+    .claude/skills/<name>/, which the agent is denied editing."""
+    table, table_problems = child_table(agents, "skills", context)
+    skills_ctx = context.at("skills")
+    results = tuple(parse_skill_owner(owner, repos, skills_ctx.at(owner)) for owner, repos in table.items())
+    skills = flatten(found for found, _ in results)
+    problems = (
+        unknown_keys(agents, ("skills",), context)
+        + table_problems
+        + flatten(found_problems for _, found_problems in results)
+        + duplicate_skill_problems(skills, skills_ctx)
+    )
+    if problems or not skills:
+        return only_problems(problems)
+    guard = ClaudePermissions(deny=tuple(f"Edit(./{SKILLS_FOLDER}/{skill.name}/**)" for skill in skills))
+    return Parsed(SandboxConfig(skills=skills, claude=guard), ())
+
+
 def parse_smart(smart: Table, context: Context) -> Parsed:
-    """[smart]: safe-websearch.topics and .bundles, networks, dev-kits (checked against the registers later)."""
+    """[smart]: safe-websearch.topics and .bundles, networks, dev-kits (checked against the registers later), agents."""
+    agents, agents_problems = child_table(smart, "agents", context)
+    agents_parsed = parse_smart_agents(agents, context.at("agents"))
     dev_kits, dev_kits_problems = child_table(smart, "dev-kits", context)
     dev_kits_parsed = parse_smart_dev_kits(dev_kits, context.at("dev-kits"))
     networks, networks_problems = child_table(smart, "networks", context)
@@ -933,7 +1042,9 @@ def parse_smart(smart: Table, context: Context) -> Parsed:
     topics, topic_list_problems = checked_names(websearch, "topics", topic_problems, websearch_ctx)
     bundles, bundle_list_problems = checked_names(websearch, "bundles", bundle_name_problems, websearch_ctx)
     problems = (
-        unknown_keys(smart, ("safe-websearch", "networks", "dev-kits"), context)
+        unknown_keys(smart, ("safe-websearch", "networks", "dev-kits", "agents"), context)
+        + agents_problems
+        + agents_parsed.problems
         + dev_kits_problems
         + dev_kits_parsed.problems
         + networks_problems
@@ -948,6 +1059,8 @@ def parse_smart(smart: Table, context: Context) -> Parsed:
         websearch_bundles=bundles,
         denied_networks=networks_parsed.config.denied_networks,
         dev_kits=dev_kits_parsed.config.dev_kits,
+        skills=agents_parsed.config.skills,
+        claude=agents_parsed.config.claude,
     )
     return Parsed(config, problems)
 
@@ -2632,6 +2745,11 @@ def project_entries(project: ProjectSettings, name: str, agents: tuple[str, ...]
     )
 
 
+def skill_entry(skill: Skill) -> str:
+    """The "name|owner/repo|path|commit" form (empty path = the repository root, empty commit = the latest)."""
+    return f"{skill.name}|{skill.repo}|{skill.path}|{skill.commit}"
+
+
 def tool_build_entries(tool: Tool) -> tuple[str, ...]:
     """What the sandbox gets of a tool at creation: install method, copied paths and links."""
     if tool.image:
@@ -2689,6 +2807,7 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     ),
     "build": lambda loaded: build_entries(loaded, kit_templates()),
     "env": lambda loaded: loaded.dev_kit_env,
+    "skills": lambda loaded: tuple(map(skill_entry, loaded.config.skills)),
 }
 JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     "claude-settings": lambda loaded: render_claude_settings(
