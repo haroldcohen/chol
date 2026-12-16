@@ -50,7 +50,11 @@ unknown language, component or version fails.
 commit = "<40 hex>" }] ("." = the repository root; commit optional, empty = the latest commit
 of the default branch). chol plan / apply / create copy each to .claude/skills/<name>/ (name:
 the folder's last segment, or the repo for "."); the agent is denied editing that folder
-(Edit(./.claude/skills/<name>/**)).
+(Edit(./.claude/skills/<name>/**)). A skill can need packages: requires =
+["dev-kits.python.uv"] (the dev-kit must be enabled), dependencies and overrides
+("https://github.com/owner/repo@<commit>", "name @ https://github.com/...@<commit>" or
+"name==version"): chol create installs them in the sandbox as one uv tool, with read-only
+git fetch rules for their GitHub repositories; they are part of the build record.
 `query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
@@ -63,6 +67,8 @@ the folder's last segment, or the repo for "."); the agent is denied editing tha
     networks-not-denied  key|description of the smart.networks keys left out
     env                  NAME=value sandbox variables of the chosen dev-kits (chol create)
     skills               name|owner/repo|path|commit of the [smart.agents.skills] ("" = root, latest)
+    skill-packages       skill|role|value: how chol create installs the skills' packages with uv
+                         (role: install, with, executables, override)
     build                what chol create fixes in the sandbox (tools, vcs, git identity, kit
                          templates), readable entries: a change needs a recreate
     claude-settings      the .claude/settings.json to write: required and recommended settings
@@ -196,7 +202,17 @@ GITHUB_REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SKILL_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 SKILL_ROOT = "."
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
-SKILL_KEYS = ("path", "commit")
+SKILL_KEYS = ("path", "commit", "requires", "dependencies", "overrides")
+# A skill's packages: "https://github.com/owner/repo@<commit>" (named after the repo),
+# "name @ https://github.com/owner/repo@<commit>", or "name==version" (PyPI)
+PACKAGE_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?"
+GITHUB_PACKAGE = re.compile(
+    rf"(?:(?P<name>{PACKAGE_NAME}) @ )?https://github\.com/(?P<owner>[A-Za-z0-9][A-Za-z0-9-]{{0,38}})/"
+    r"(?P<repo>[A-Za-z0-9._-]{1,100})@(?P<commit>[0-9a-f]{40})"
+)
+PYPI_PACKAGE = re.compile(rf"(?P<name>{PACKAGE_NAME})==(?P<version>[A-Za-z0-9._+!-]+)")
+# The dev-kit components that can install a skill's packages (only uv for now)
+SKILL_INSTALLERS = ("dev-kits.python.uv",)
 SKILLS_FOLDER = ".claude/skills"
 # --- Functional helpers -------------------------------------------------------
 
@@ -338,6 +354,18 @@ class Skill:
     repo: str
     path: str
     commit: str = ""
+    requires: tuple[str, ...] = ()
+    dependencies: tuple[SkillPackage, ...] = ()
+    overrides: tuple[SkillPackage, ...] = ()
+
+
+@dataclass(frozen=True)
+class SkillPackage:
+    """A package a skill needs: its name, the requirement given to uv, its GitHub repository ("" for PyPI)."""
+
+    name: str
+    spec: str
+    repo: str = ""
 
 
 @dataclass(frozen=True)
@@ -950,19 +978,72 @@ def parse_smart_dev_kits(dev_kits: Table, context: Context) -> Parsed:
     return combine(parse_dev_kit_language(language, table, context.at(language)) for language, table in dev_kits.items())
 
 
+def package_of(value: Any, context: Context) -> tuple[SkillPackage | None, Problems]:
+    """A skill package: a GitHub repository at a full commit (optionally named), or a PyPI pin."""
+    github = GITHUB_PACKAGE.fullmatch(value) if isinstance(value, str) else None
+    if github and github["repo"] not in (".", ".."):
+        name = github["name"] or github["repo"]
+        url = f"git+https://github.com/{github['owner']}/{github['repo']}@{github['commit']}"
+        spec = f"{github['name']} @ {url}" if github["name"] else url
+        return SkillPackage(name, spec, f"{github['owner']}/{github['repo']}"), ()
+    pypi = PYPI_PACKAGE.fullmatch(value) if isinstance(value, str) else None
+    if pypi:
+        return SkillPackage(pypi["name"], value), ()
+    return None, context.problem(
+        f'invalid package {value!r}: "https://github.com/owner/repo@<full commit id>", '
+        '"name @ https://github.com/owner/repo@<full commit id>" or "name==version"'
+    )
+
+
+def packages_of(entry: Table, key: str, context: Context) -> tuple[tuple[SkillPackage, ...], Problems]:
+    """The packages of a skill's dependencies or overrides list."""
+    values, list_problems = child_list(entry, key, context)
+    results = tuple(package_of(value, context.at(key).at(i)) for i, value in enumerate(values))
+    names = tuple(package.name.lower() for package, _ in results if package)
+    duplicates = flatten(
+        context.at(key).problem(f"package {name!r} listed twice") for name in unique(n for n in names if names.count(n) > 1)
+    )
+    return tuple(package for package, _ in results if package), list_problems + flatten(p for _, p in results) + duplicates
+
+
+def skill_requires_problems(requires: Sequence[Any], dependencies: Sequence[SkillPackage], context: Context) -> Problems:
+    """requires: the dev-kit component that installs the packages (only dev-kits.python.uv for now)."""
+    supported = " or ".join(f'"{name}"' for name in SKILL_INSTALLERS)
+    unsupported = flatten(
+        context.at(i).problem(f"unsupported {value!r}: {supported} (installs the dependencies)")
+        for i, value in enumerate(requires)
+        if value not in SKILL_INSTALLERS
+    )
+    missing = (
+        context.problem(f"required with dependencies: [{supported}]")
+        if dependencies and not any(value in SKILL_INSTALLERS for value in requires)
+        else ()
+    )
+    return unsupported + missing
+
+
 def skill_of(owner: str, repo: str, entry: Any, context: Context) -> tuple[Skill | None, Problems]:
-    """One entry of owner.repo = [...]: { path = "a/b/skill-dir" (named skill-dir) or "." (named
-    after the repo), commit = "<40 hex>" (optional, "" = the latest commit) }."""
+    """One entry of owner.repo = [...]: path = "a/b/skill-dir" (named skill-dir) or "." (the
+    default: named after the repo), commit = "<40 hex>" (optional, "" = the latest commit), and
+    for a skill that needs packages: requires = ["dev-kits.python.uv"], dependencies, overrides."""
     if not isinstance(entry, Mapping):
         return None, context.problem('must be a table: { path = "skills/pdf", commit = "" }')
     keys = unknown_keys(entry, SKILL_KEYS, context)
-    path, commit = entry.get("path"), entry.get("commit", "")
+    path, commit = entry.get("path", SKILL_ROOT), entry.get("commit", "")
     if commit != "" and not (isinstance(commit, str) and GIT_COMMIT.fullmatch(commit)):
         keys += context.at("commit").problem(
             f'invalid commit {commit!r}: the full commit id (40 lowercase hex characters), or "" for the latest'
         )
-    if path is None:
-        return None, keys + context.at("path").problem('required: the folder holding SKILL.md ("." = the repository root)')
+    requires, requires_problems = child_list(entry, "requires", context)
+    dependencies, dependency_problems = packages_of(entry, "dependencies", context)
+    overrides, override_problems = packages_of(entry, "overrides", context)
+    keys += (
+        requires_problems
+        + dependency_problems
+        + override_problems
+        + skill_requires_problems(requires, dependencies, context.at("requires"))
+        + (context.at("overrides").problem("only with dependencies") if overrides and not dependencies else ())
+    )
     if keys:
         return None, keys
     context = context.at("path")
@@ -978,7 +1059,7 @@ def skill_of(owner: str, repo: str, entry: Any, context: Context) -> tuple[Skill
         return None, context.problem(
             f"skill name {name!r} (the folder's last segment): lowercase letters, digits and '-', 64 at most"
         )
-    return Skill(name, f"{owner}/{repo}", "" if root else path, commit), ()
+    return Skill(name, f"{owner}/{repo}", "" if root else path, commit, tuple(requires), dependencies, overrides), ()
 
 
 def parse_skill_repo(owner: str, repo: str, paths: Any, context: Context) -> tuple[tuple[Skill, ...], Problems]:
@@ -1002,11 +1083,30 @@ def parse_skill_owner(owner: str, repos: Any, context: Context) -> tuple[tuple[S
 
 
 def duplicate_skill_problems(skills: tuple[Skill, ...], context: Context) -> Problems:
-    """Two skills must not land in the same .claude/skills/<name>/ folder."""
+    """Two skills must not land in the same .claude/skills/<name>/ folder, nor install the
+    same uv tool (named after their first dependency)."""
     names = tuple(skill.name for skill in skills)
+    tools = tuple(skill.dependencies[0].name.lower() for skill in skills if skill.dependencies)
     return flatten(
         context.problem(f"two skills named {name!r} (.claude/skills/{name}/): keep one")
         for name in unique(n for n in names if names.count(n) > 1)
+    ) + flatten(
+        context.problem(f"two skills whose first dependency is {name!r} (one uv tool each): reorder one")
+        for name in unique(n for n in tools if tools.count(n) > 1)
+    )
+
+
+def skill_network(skills: Iterable[Skill]) -> NetworkPolicy:
+    """Git fetch (read only) on github.com for the repositories of the skills' packages."""
+    repos = unique(package.repo for skill in skills for package in (*skill.dependencies, *skill.overrides) if package.repo)
+    endpoints = (("GET", "info/refs"), ("POST", "git-upload-pack"))
+    return NetworkPolicy(
+        http_rules=tuple(
+            HttpRule("allow", "github.com:443", method, f"{prefix}/{endpoint}")
+            for repo in repos
+            for prefix in (f"/{repo}.git", f"/{repo}")
+            for method, endpoint in endpoints
+        )
     )
 
 
@@ -1026,7 +1126,7 @@ def parse_smart_agents(agents: Table, context: Context) -> Parsed:
     if problems or not skills:
         return only_problems(problems)
     guard = ClaudePermissions(deny=tuple(f"Edit(./{SKILLS_FOLDER}/{skill.name}/**)" for skill in skills))
-    return Parsed(SandboxConfig(skills=skills, claude=guard), ())
+    return Parsed(SandboxConfig(skills=skills, claude=guard, network=skill_network(skills)), ())
 
 
 def parse_smart(smart: Table, context: Context) -> Parsed:
@@ -1061,6 +1161,7 @@ def parse_smart(smart: Table, context: Context) -> Parsed:
         dev_kits=dev_kits_parsed.config.dev_kits,
         skills=agents_parsed.config.skills,
         claude=agents_parsed.config.claude,
+        network=agents_parsed.config.network,
     )
     return Parsed(config, problems)
 
@@ -2071,6 +2172,19 @@ def dev_kit_requirement_problems(kits: tuple[DevKit, ...], tools: Iterable[Tool]
     )
 
 
+def skill_requirement_problems(skills: Iterable[Skill], choices: Iterable[DevKitChoice]) -> Problems:
+    """A skill requiring "dev-kits.<language>.<component>": the config must enable it."""
+    chosen = frozenset(f"dev-kits.{choice.language}.{choice.component}" for choice in choices)
+    return flatten(
+        Context("merged config", f"smart.agents.skills {skill.repo} {skill.name!r}").problem(
+            f"needs [smart.dev-kits.{match['language']}] {match['component']} = \"<version>\" (and version)"
+        )
+        for skill in skills
+        for required in skill.requires
+        if required not in chosen and (match := DEV_KIT_REQUIREMENT.fullmatch(required))
+    )
+
+
 def dev_kit_tool_collisions(catalog: Catalog, tools: Iterable[Tool]) -> Problems:
     """A dev-kit tool must not take the name of a catalog tool (their kit stages would clash)."""
     return flatten(
@@ -2686,6 +2800,7 @@ def load_project(  # pylint: disable=too-many-locals
         + forbidden
         + dev_kit_tool_collisions(catalog, kit_tools)
         + dev_kit_requirement_problems(dev_kits, resolved_tools(catalog, parsed.config.tools), parsed.config.dev_kits)
+        + skill_requirement_problems(parsed.config.skills, parsed.config.dev_kits)
     )
     if problems:
         return None, problems
@@ -2745,6 +2860,32 @@ def project_entries(project: ProjectSettings, name: str, agents: tuple[str, ...]
     )
 
 
+def skill_package_entries(skill: Skill) -> tuple[str, ...]:
+    """How chol create installs a skill's packages: "skill|role|value" entries. The first
+    dependency is the uv tool (install), the others are added to its environment (with) and
+    their commands exposed (executables); overrides replace packages in the whole tree."""
+    if not skill.dependencies:
+        return ()
+    first, *others = skill.dependencies
+    return (
+        f"{skill.name}|install|{first.spec}",
+        *(f"{skill.name}|with|{package.spec}" for package in others),
+        *(f"{skill.name}|executables|{package.name}" for package in others),
+        *(f"{skill.name}|override|{package.spec}" for package in skill.overrides),
+    )
+
+
+def skill_build_entries(skill: Skill) -> tuple[str, ...]:
+    """What the sandbox gets of a skill at creation: its packages (a change needs a recreate)."""
+    return tuple(
+        f"skill {skill.name}: {role} {value}" for role, value in (
+            *(("requires", required) for required in skill.requires),
+            *(("dependency", package.spec) for package in skill.dependencies),
+            *(("override", package.spec) for package in skill.overrides),
+        )
+    )
+
+
 def skill_entry(skill: Skill) -> str:
     """The "name|owner/repo|path|commit" form (empty path = the repository root, empty commit = the latest)."""
     return f"{skill.name}|{skill.repo}|{skill.path}|{skill.commit}"
@@ -2780,6 +2921,7 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
     repository = project.repository.url if github and project.repository else ""
     return (
         *chain.from_iterable(map(tool_build_entries, project_tools(loaded))),
+        *chain.from_iterable(map(skill_build_entries, loaded.config.skills)),
         f"agents: {', '.join(loaded.config.agents)}",
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
@@ -2808,6 +2950,7 @@ QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "build": lambda loaded: build_entries(loaded, kit_templates()),
     "env": lambda loaded: loaded.dev_kit_env,
     "skills": lambda loaded: tuple(map(skill_entry, loaded.config.skills)),
+    "skill-packages": lambda loaded: tuple(chain.from_iterable(map(skill_package_entries, loaded.config.skills))),
 }
 JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     "claude-settings": lambda loaded: render_claude_settings(

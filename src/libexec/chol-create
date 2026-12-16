@@ -188,6 +188,44 @@ for command in ${installed[@]+"${installed[@]}"}; do
     || echo "WARNING: ${command} installed but not on PATH (add ~/.local/bin to PATH)" >&2
 done
 
+# --- 6b. Skills' packages ([smart.agents.skills] dependencies), one uv tool per skill:
+# the first dependency is the tool, the others share its environment (their commands
+# exposed), overrides replace packages in the whole tree. Entries "skill|role|value".
+packages_file="$(chol_query_file skill-packages)" || exit 1
+mapfile -d '' -t packages < "$packages_file"
+rm -f "$packages_file"
+skill_names=()
+for entry in ${packages[@]+"${packages[@]}"}; do
+  [[ "$entry" == *"|install|"* ]] && skill_names+=("${entry%%|*}")
+done
+for skill in ${skill_names[@]+"${skill_names[@]}"}; do
+  uv_args=(tool install)
+  executables=()
+  overrides=()
+  for entry in "${packages[@]}"; do
+    [[ "$entry" == "${skill}|"* ]] || continue
+    IFS='|' read -r _ role value <<<"$entry"
+    case "$role" in
+      install)     uv_args+=("$value") ;;
+      with)        uv_args+=(--with "$value") ;;
+      executables) executables+=("$value") ;;
+      override)    overrides+=("$value") ;;
+      *) chol_die "unknown skill package role '${role}' for ${skill}" ;;
+    esac
+  done
+  (( ${#executables[@]} )) && uv_args+=(--with-executables-from "$(IFS=,; echo "${executables[*]}")")
+  echo "== Installing the packages of skill ${skill}"
+  if (( ${#overrides[@]} )); then
+    # The overrides file, written in the sandbox from arguments (never run as code)
+    sbx exec "$SANDBOX" -- sh -c 'f="$HOME/.cache/chol/overrides-$1.txt"; shift; mkdir -p "${f%/*}" && printf "%s\n" "$@" > "$f"' \
+      sh "$skill" "${overrides[@]}"
+    sbx exec "$SANDBOX" -- sh -c 'f="$HOME/.cache/chol/overrides-$1.txt"; shift; exec uv "$@" --overrides "$f"' \
+      sh "$skill" "${uv_args[@]}"
+  else
+    sbx exec "$SANDBOX" -- uv "${uv_args[@]}"
+  fi
+done
+
 # --- 7. Verify --------------------------------------------------------------
 echo "== Verify"
 "${CHOL_ROOT}/bin/chol" verify --config "$CHOL_CONFIG" || chol_die "boundary checks failed."

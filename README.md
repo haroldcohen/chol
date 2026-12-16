@@ -184,7 +184,34 @@ before committing them (`git diff`). The download runs on the host (from
 project after `chol destroy`, and a skill removed from the config is left in place. The
 agent is denied editing `.claude/skills/<name>/`: add the rules `chol settings` prints
 to `.claude/settings.json`.
-Skills that need tools (a CLI, a language package) will come later, from a register.
+### Skills that need packages
+
+A skill that calls tools lists them, as a table:
+
+```toml
+[[smart.agents.skills.unclebob.ub-mode]]
+commit = "3be5aad3dd2400ef23b15680969f4bcd3b6d7b8b"
+requires = ["dev-kits.python.uv"]
+dependencies = [
+ "https://github.com/unclebob/crapper@fdd0c01387e4211c74b23c2cdd11c06d90883838",
+ "https://github.com/unclebob/dryer@ad371d460854b937039410d2c3889a4da94a753a",
+ "https://github.com/unclebob/mutator@264dc965fa79b60942018143e7e323b517635a69",
+]
+overrides = ["tree-sitter-language-pack==1.9.1"]
+```
+
+- `requires`: what installs the packages. `dev-kits.python.uv` only, for now; enable
+  it in `[smart.dev-kits.python]`.
+- `dependencies`: `https://github.com/owner/repo@<full commit id>` (the package is named
+  after the repository), `name @ https://github.com/owner/repo@<full commit id>`, or
+  `name==version` from PyPI. No branch: the install is the same every time.
+- `overrides`: same forms; replaces a package wherever something requires it.
+
+`chol create` installs them in the sandbox as one uv tool: the first dependency is the
+tool, the others share its environment (so they can import each other), and all their
+commands go on the PATH. The config gets read-only git fetch rules for the GitHub
+repositories of the packages, nothing more (PyPI comes with the uv dev-kit). The
+packages are part of the build record: a change shows in `chol plan` as a recreate.
 
 ## 1. Host settings (once per machine)
 
