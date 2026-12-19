@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# chol init: write a starter chol.toml in the current folder. Never replaces a file.
+# The project name comes from the folder's name; [project.vcs] from its git origin
+# (GitHub) when there is one, else provider "none"; every [smart.networks] group is denied.
+set -euo pipefail
+
+CHOL_USAGE="chol init"
+# shellcheck source=../lib/chol.sh
+source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
+
+[[ $# -eq 0 ]] || { [[ "$1" == "-h" || "$1" == "--help" ]] && { echo "usage: ${CHOL_USAGE}"; exit 0; }; chol_die "unknown argument: '$1' (usage: ${CHOL_USAGE})"; }
+chol_require_python
+
+dir="$(pwd -P)"
+target="${dir}/${CHOL_CONFIG_NAME}"
+if [[ -e "$target" || -L "$target" ]]; then
+  chol_die "${target} already exists: chol init never replaces a file."
+fi
+
+# origin, read as a plain file (no git command on the project's .git/config)
+origin=""
+if [[ -f "${dir}/.git/config" ]] && command -v git >/dev/null; then
+  origin="$(git config --file "${dir}/.git/config" --get remote.origin.url || true)"
+fi
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+python3 -I "${CHOL_LIB}/init_config.py" render "${dir##*/}" "$origin" \
+  "${CHOL_ROOT}/share/init.toml" "${CHOL_LIB}/smart_registers/networks" >"$tmp"
+name="$(python3 -I "${CHOL_LIB}/render_config.py" name "$tmp")" \
+  || chol_die "the generated config does not pass the checks (a bug in chol init)."
+python3 -I "${CHOL_LIB}/init_config.py" write "$tmp" "$target"
+
+echo "Wrote ${target} (sandbox '${name}')."
+root="$(chol_project_root)"
+if [[ "$root" != "$dir" ]]; then
+  echo "Note: the project root is ${root}: chol looks for ${root}/${CHOL_CONFIG_NAME}."
+  echo "      Move the file there, or pass --config ${target#"${root}/"} from the root."
+fi
+cat <<EOF
+Next:
+  1. Edit ${CHOL_CONFIG_NAME} (languages, web access, tools: see the comments).
+  2. chol settings > .claude/settings.json
+  3. chol create, then chol run
+EOF

@@ -45,7 +45,11 @@ Restarts the sbx daemon, so running sandboxes are interrupted.
 
 ## Set up a project
 
-1. Write `chol.toml` at the project root, starting from `src/config.example.toml`.
+1. Write `chol.toml` at the project root: run `chol init` there. It names the sandbox
+   after the folder, takes the GitHub repository from `origin` (`provider = "none"`
+   without one), denies every `[smart.networks]` group and lists the other options as
+   comments. It never replaces an existing file, not even a symlink.
+   `src/config.example.toml` explains every option.
 2. Claude settings: `chol settings > .claude/settings.json` for a new project.
    With existing settings, keep them, but they must contain Chol's required settings
    and none of its forbidden ones (see [Claude settings](#claude-settings)):

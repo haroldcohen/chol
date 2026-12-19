@@ -41,9 +41,16 @@ chol setup
 
 You need Docker Sandboxes (`sbx`, signed in), Docker with `buildx`, bash 4+ and Python 3.11+.
 
-**2. Describe your sandbox** in `chol.toml`, at the root of your project.
-The easiest way is to copy [`src/config.example.toml`](src/config.example.toml) from
-your Chol clone and adapt it: every option is explained there. Or start small:
+**2. Describe your sandbox** in `chol.toml`, at the root of your project:
+
+```bash
+chol init
+```
+
+It writes a starter config: the project's name and GitHub repository, every risky
+network group blocked, and the other options ready to uncomment. It never
+overwrites an existing file. For every option, see
+[`src/config.example.toml`](src/config.example.toml). A small config looks like this:
 
 ```toml
 [project]

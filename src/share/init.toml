@@ -1,0 +1,38 @@
+# Sandbox config for chol, written by chol init. Every option, explained:
+# src/config.example.toml in the Chol clone, and docs/guide.md.
+# The agent can read this file but never edit it: changes are yours, on the host.
+# After a change: chol plan shows what differs, chol apply applies network rules
+# and skills; anything else needs chol destroy + chol create (chol plan says so).
+
+# Sandbox name: lowercase letters, digits, '.', '_' or '-'.
+[project]
+name = "__PROJECT__"
+
+# @INIT:VCS@
+
+# Tools from the catalog (src/lib/tools.toml), each with the network rules it needs.
+# [project.tools]
+# install = ["gitleaks"]
+
+# A language and its tools, with pinned versions (uncomment what the project uses).
+# [smart.dev-kits.python]
+# version = "3.13"   # the project's Python
+# uv = "0.9.0"       # uv and PyPI (download only)
+#
+# [smart.dev-kits.javascript]
+# runtime = "node"
+# version = "24"     # Node.js and npm, and the npm registry (download only)
+
+# Sites the agent may read (GET and HEAD only), by topic or bundle.
+# [smart.safe-websearch]
+# topics = ["dev"]
+# bundles = ["python-backend"]
+
+# Claude Code skills from GitHub: owner.repo = [{ path = "path/skill-dir", commit = "" }]
+# [smart.agents.skills]
+# anthropics.skills = [{ path = "skills/pdf", commit = "" }]
+
+# Groups of hosts and IP ranges the agent can't reach. All denied: remove a line
+# only if the project needs that group.
+[smart.networks]
+# @INIT:NETWORKS@
