@@ -1,34 +1,51 @@
 #!/usr/bin/env bash
-# chol plan [--config FILE] [-a AGENT]: compare the sandbox's live network rules with the
-# config's, the project's skills (.claude/skills/) with the config's
-# [smart.agents.skills], and what the sandbox was built from (tools, version control,
-# kit, env file: these need a recreate) with the config. Changes nothing. Runs on the
-# host (needs sbx). Config: --config FILE, or chol.toml at the project root (git repository).
+# chol plan [--config FILE]: for every sandbox of the project, compare its live network
+# rules with the config's and what it was built from (tools, version control, kit, env
+# file: these need a recreate) with the config; compare the project's skills
+# (.claude/skills/) with the config's [smart.agents.skills] once; list the enabled agents
+# without a sandbox and the sandboxes whose agent is not enabled. Changes nothing.
+# Runs on the host (needs sbx). Config: --config FILE, or chol.toml at the project root.
 # Exit code: 0 in sync, 2 differences, 1 error.
 set -euo pipefail
 
-CHOL_USAGE="chol plan [--config FILE] [-a AGENT]"
+CHOL_USAGE="chol plan [--config FILE]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
+chol_refuse_agent_arg plan
 chol_load_config
 chol_require_config_in_project
-rules="$(chol_network_rules_file)"
+chol_require_sbx
+chol_project_sandboxes
+
+RULES=()
 skills_plan="$(mktemp "${TMPDIR:-/tmp}/chol-skills-plan.XXXXXX")"
-trap 'rm -f "$rules" "$skills_plan"' EXIT
+trap 'rm -f "$skills_plan" ${RULES[@]+"${RULES[@]}"}' EXIT
 
 status=0
-python3 -I "${CHOL_CHECKERS}/sbx_state.py" plan "$CHOL_SANDBOX" --rules "$rules" || status=$?
-[[ "$status" == 1 ]] && exit 1
+for agent in ${CHOL_EXISTING[@]+"${CHOL_EXISTING[@]}"}; do
+  chol_select_agent "$agent"
+  chol_blue "== Sandbox ${CHOL_SANDBOX} (${agent})"
+  rules="$(chol_network_rules_file)"
+  RULES+=("$rules")
+  network=0
+  python3 -I "${CHOL_CHECKERS}/sbx_state.py" plan "$CHOL_SANDBOX" --rules "$rules" || network=$?
+  [[ "$network" == 1 ]] && exit 1
+  [[ "$network" == 2 ]] && status=2
+  build=0
+  chol_build_report || build=$?
+  [[ "$build" == 1 ]] && exit 1
+  [[ "$build" == 2 ]] && status=2
+done
 
+chol_blue "== Skills (project)"
 skills=0
 chol_skills_plan "$skills_plan" || skills=$?
 [[ "$skills" == 1 ]] && exit 1
 [[ "$skills" == 2 ]] && status=2
 
-build=0
-chol_build_report || build=$?
-[[ "$build" == 1 ]] && exit 1
-[[ "$build" == 2 ]] && status=2
+sandboxes=0
+chol_sandboxes_report || sandboxes=$?
+[[ "$sandboxes" == 2 ]] && status=2
 exit "$status"

@@ -1,48 +1,72 @@
 #!/usr/bin/env bash
-# chol apply [--config FILE] [-a AGENT]: make the sandbox's live network rules and the project's
-# skills (.claude/skills/, from [smart.agents.skills]) match the config, without
-# recreating the sandbox: shows the plan, asks for confirmation once, applies, checks.
-# Skills are installed at the commits the plan showed. Then reports what only a
-# recreate changes (tools, version control, kit, env file). Runs on the host (needs sbx).
-# Config: --config FILE, or chol.toml at the project root (git repository).
-# Exit code: 0 in sync or applied, 1 error, 2 in sync but a recreate is needed,
-# 3 cancelled.
+# chol apply [--config FILE]: make the live network rules of every sandbox of the project
+# and the project's skills (.claude/skills/, from [smart.agents.skills]) match the config,
+# without recreating anything: shows every plan, asks for confirmation once, applies,
+# checks. Skills are installed at the commits the plan showed. Then reports, per sandbox,
+# what only a recreate changes (tools, version control, kit, env file), and the enabled
+# agents without a sandbox or sandboxes whose agent is not enabled.
+# Runs on the host (needs sbx). Config: --config FILE, or chol.toml at the project root.
+# Exit code: 0 in sync or applied, 1 error, 2 in sync but a recreate (or chol create,
+# chol destroy) is needed, 3 cancelled.
 set -euo pipefail
 
-CHOL_USAGE="chol apply [--config FILE] [-a AGENT]"
+CHOL_USAGE="chol apply [--config FILE]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
+chol_refuse_agent_arg apply
 chol_load_config
 chol_require_config_in_project
-rules="$(chol_network_rules_file)"
+chol_require_sbx
+chol_project_sandboxes
+
+declare -A RULES=()
 skills_plan="$(mktemp "${TMPDIR:-/tmp}/chol-skills-plan.XXXXXX")"
-trap 'rm -f "$rules" "$skills_plan"' EXIT
+trap 'rm -f "$skills_plan" ${RULES[@]+"${RULES[@]}"}' EXIT
 chol_smart_warnings
 
-network=0
-python3 -I "${CHOL_CHECKERS}/sbx_state.py" plan "$CHOL_SANDBOX" --rules "$rules" || network=$?
-[[ "$network" == 1 ]] && exit 1
+# Every plan first: the sandboxes' network rules, then the project's skills
+CHANGED=()
+for agent in ${CHOL_EXISTING[@]+"${CHOL_EXISTING[@]}"}; do
+  chol_select_agent "$agent"
+  chol_blue "== Sandbox ${CHOL_SANDBOX} (${agent})"
+  RULES[$agent]="$(chol_network_rules_file)"
+  network=0
+  python3 -I "${CHOL_CHECKERS}/sbx_state.py" plan "$CHOL_SANDBOX" --rules "${RULES[$agent]}" || network=$?
+  [[ "$network" == 1 ]] && exit 1
+  [[ "$network" == 2 ]] && CHANGED+=("$agent")
+done
+chol_blue "== Skills (project)"
 skills=0
 chol_skills_plan "$skills_plan" || skills=$?
 [[ "$skills" == 1 ]] && exit 1
 
-if [[ "$network" == 2 || "$skills" == 2 ]]; then
+if (( ${#CHANGED[@]} )) || [[ "$skills" == 2 ]]; then
   # Unpinned skills: red warning, then the same single confirmation
   [[ "$skills" == 2 ]] && chol_skills_unpinned_warning "$skills_plan" || true
   chol_confirm || { echo "Cancelled: nothing applied."; exit 3; }
-  if [[ "$network" == 2 ]]; then
-    python3 -I "${CHOL_CHECKERS}/sbx_state.py" apply "$CHOL_SANDBOX" --rules "$rules" --yes || exit 1
-  fi
+  for agent in ${CHANGED[@]+"${CHANGED[@]}"}; do
+    chol_select_agent "$agent"
+    chol_blue "== Applying to ${CHOL_SANDBOX}"
+    python3 -I "${CHOL_CHECKERS}/sbx_state.py" apply "$CHOL_SANDBOX" --rules "${RULES[$agent]}" --yes || exit 1
+  done
   if [[ "$skills" == 2 ]]; then
     chol_skills_apply "$skills_plan" || exit 1
   fi
 fi
 
+# What chol apply can't change: a recreate per sandbox, sandboxes to create or remove
 status=0
-build=0
-chol_build_report || build=$?
-[[ "$build" == 1 ]] && exit 1
-[[ "$build" == 2 ]] && status=2
+for agent in ${CHOL_EXISTING[@]+"${CHOL_EXISTING[@]}"}; do
+  chol_select_agent "$agent"
+  chol_blue "== Build of ${CHOL_SANDBOX}"
+  build=0
+  chol_build_report || build=$?
+  [[ "$build" == 1 ]] && exit 1
+  [[ "$build" == 2 ]] && status=2
+done
+sandboxes=0
+chol_sandboxes_report || sandboxes=$?
+[[ "$sandboxes" == 2 ]] && status=2
 exit "$status"

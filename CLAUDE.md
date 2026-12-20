@@ -25,8 +25,8 @@ src/bin/chol settings [--config FILE] [-a AGENT]        # Claude: prints the .cl
 src/bin/chol init                             # writes a starter chol.toml in the current folder (init_config.py, share/init.toml), never replaces a file
 src/bin/chol setup                            # sbx host settings, once per machine (restarts the sbx daemon), host only
 src/bin/chol create [--config FILE] [-a AGENT]  # every enabled agent's sandbox (or AGENT's), existing ones skipped; kit, sandbox, token, git, memory, rules, tools, verify per sandbox; any failure or Ctrl-C removes every sandbox this run created; host only
-src/bin/chol plan  [--config FILE]   # live network rules vs the config's (sbx_state.py plan --rules), skills (install_skills.py plan), and the build record vs the config, host only
-src/bin/chol apply [--config FILE]   # shows the network and skills plans, confirms once, applies both, checks again, reports build drift (exit 2), host only
+src/bin/chol plan  [--config FILE]   # every sandbox of the project (no -a): live network rules vs the config's (sbx_state.py plan --rules) and the build record vs the config; skills once (install_skills.py plan); enabled agents without a sandbox, sandboxes whose agent is not enabled; host only
+src/bin/chol apply [--config FILE]   # every sandbox (no -a): shows every network plan and the skills plan, confirms once, applies, checks again, reports build drift and missing/orphan sandboxes (exit 2), host only
 src/bin/chol run   [--config FILE]   # checks settings and rules, warns on rule or build drift, attaches (sbx run), host only
 src/bin/chol verify [--config FILE]  # boundary checks from the host, host only
 src/bin/chol log   [--config FILE]   # recent network requests, allowed or blocked (sbx policy log), host only

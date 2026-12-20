@@ -99,6 +99,54 @@ chol_run_command() {
   if [[ "$1" == "${CHOL_ENABLED[0]}" ]]; then echo "chol run"; else echo "chol run -a $1"; fi
 }
 
+# For commands that cover every sandbox of the project (plan, apply, destroy): no -a.
+chol_refuse_agent_arg() {
+  [[ -z "${CHOL_AGENT_ARG:-}" ]] \
+    || chol_die "chol $1 covers every sandbox of the project: no -a (usage: ${CHOL_USAGE})."
+}
+
+# The project's sandboxes (host, sbx), into three lists:
+#   CHOL_EXISTING  enabled agents whose sandbox exists
+#   CHOL_MISSING   enabled agents without a sandbox (chol create makes them)
+#   CHOL_ORPHANS   sandboxes of the project whose agent is not enabled any more:
+#                  <project>-<agent> for an agent of the register, or the old-name
+#                  <project> (Claude's) when Claude is not enabled
+# Leaves CHOL_AGENT and CHOL_SANDBOX on the default agent.
+chol_project_sandboxes() {
+  local agent file enabled
+  CHOL_EXISTING=()
+  CHOL_MISSING=()
+  CHOL_ORPHANS=()
+  for agent in "${CHOL_ENABLED[@]}"; do
+    chol_select_agent "$agent"
+    if chol_sandbox_exists; then CHOL_EXISTING+=("$agent"); else CHOL_MISSING+=("$agent"); fi
+  done
+  enabled=" ${CHOL_ENABLED[*]} "
+  for file in "${CHOL_LIB}"/agents/*.toml; do
+    agent="$(basename "$file" .toml)"
+    [[ "$enabled" == *" ${agent} "* ]] && continue
+    chol_sbx_has "${CHOL_PROJECT}-${agent}" && CHOL_ORPHANS+=("${CHOL_PROJECT}-${agent}")
+  done
+  if [[ "$enabled" != *" claude "* ]] && chol_sbx_has "$CHOL_PROJECT"; then
+    CHOL_ORPHANS+=("$CHOL_PROJECT")
+  fi
+  chol_select_agent "${CHOL_ENABLED[0]}"
+}
+
+# Blue notes on the sandboxes the config and sbx disagree on. Returns 2 if any, else 0.
+chol_sandboxes_report() {
+  local agent status=0
+  for agent in ${CHOL_MISSING[@]+"${CHOL_MISSING[@]}"}; do
+    chol_blue "Not created yet: ${CHOL_PROJECT}-${agent} (${agent} is enabled): chol create makes it."
+    status=2
+  done
+  for agent in ${CHOL_ORPHANS[@]+"${CHOL_ORPHANS[@]}"}; do
+    chol_blue "Not in the config: sandbox ${agent} (its agent is not enabled): chol destroy removes it."
+    status=2
+  done
+  return "$status"
+}
+
 # Blue text on a terminal (stdout), plain otherwise
 chol_blue() {
   if [[ -t 1 ]]; then printf '\033[1;34m%s\033[0m\n' "$*"; else printf '%s\n' "$*"; fi
