@@ -58,8 +58,9 @@ git fetch rules for their GitHub repositories; they are part of the build record
 `query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
-    project              name=, agent= (the first), enabled= (one per agent), vcs_provider=, repo_url=,
-                         repo_slug=, git_name=, git_email=
+    project              name=, agent= (--agent, else the first), agent_version=, agent_command= (what
+                         chol run starts, "" = sbx run), enabled= (one per agent), vcs_provider=,
+                         repo_url=, repo_slug=, git_name=, git_email=
     allow-hosts          hosts and IP ranges to allow
     deny-hosts           hosts and IP ranges to deny
     http-rules           decision|host|METHOD|path (empty path = all paths)
@@ -2687,17 +2688,102 @@ def managed_config(settings: Table, config_project_path: str | None) -> str:
 
 
 def heredoc_copy(path: str, mode: str, text: str) -> tuple[str, ...]:
-    """A Dockerfile COPY of text to path, from a heredoc. No line of a managed config can read EOF:
-    every line starts with a key, a bracket or spaces (strings are quoted)."""
-    return (f"  COPY --chmod={mode} <<'EOF' {path}", *(f"  {line}" if line else "" for line in text.rstrip("\n").split("\n")), "  EOF")
+    """A Dockerfile COPY of text to path, from a quoted heredoc (nothing expanded) whose end
+    word is no line of text."""
+    lines = text.rstrip("\n").split("\n")
+    end = next(word for word in (f"CHOL_EOF{'_' * n}" for n in range(len(lines) + 1)) if word not in lines)
+    return (f"  COPY --chmod={mode} <<'{end}' {path}", *(f"  {line}" if line else "" for line in lines), f"  {end}")
 
 
-def managed_config_files(text: str) -> tuple[tuple[str, str, str], ...]:
-    """The files of a managed config, (path, mode, text): a note first, so that COPY makes
-    the folder 0755 (--chmod applies to the folders it creates), then the 0644 config."""
-    if not text:
+# --- Vibe: installed by Chol (the sbx image's copy ignores the managed config) ------
+
+VIBE_HOME = "/home/agent/.vibe"
+VIBE_ROOT = "/opt/chol-vibe"
+VIBE_BIN = f"{VIBE_ROOT}/bin/vibe"
+# Vibe's notes: agent-context@1 does not reach Vibe, which reads ~/.vibe/AGENTS.md
+VIBE_NOTES = f"{MANAGED_CONFIG_DIR}/AGENTS.chol.md"
+# Open only while the install hooks run (uv: the package index, and a Python if it needs one)
+VIBE_INSTALL_HOSTS = (
+    "pypi.org",
+    "files.pythonhosted.org",
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+)
+# Run as root by the install hook, the version (digits and dots) as $1: uv installs Vibe,
+# its Python included, in VIBE_ROOT, root-owned (the agent can't change it).
+VIBE_INSTALL_SCRIPT = f"""set -e
+export PATH="$PATH:/usr/local/bin:/home/agent/.local/bin"
+export UV_TOOL_DIR={VIBE_ROOT}/tools UV_TOOL_BIN_DIR={VIBE_ROOT}/bin
+export UV_PYTHON_INSTALL_DIR={VIBE_ROOT}/python UV_CACHE_DIR=/tmp/chol-vibe-uv-cache
+uv tool install "mistral-vibe==$1"
+rm -rf /tmp/chol-vibe-uv-cache
+{VIBE_BIN} --version
+"""
+# Run as root at install and startup: `vibe` on PATH is Chol's (plain `sbx run` too), and
+# Vibe's notes are in place (the agent owns ~/.vibe: it can remove them; a restart puts
+# them back). A symlink planted at AGENTS.md is removed, not followed.
+VIBE_SETUP_SCRIPT = f"""set -e
+if [ -d /home/agent/.local/bin ]; then ln -sfn {VIBE_BIN} /home/agent/.local/bin/vibe; fi
+if [ ! -d {VIBE_HOME} ]; then install -d -m 0700 -o agent -g "$(id -gn agent)" {VIBE_HOME}; fi
+rm -f {VIBE_HOME}/AGENTS.md
+cp {VIBE_NOTES} {VIBE_HOME}/AGENTS.md
+chmod 0644 {VIBE_HOME}/AGENTS.md
+"""
+
+
+def agent_kit_files(agent: str, settings: str, notes: str) -> tuple[tuple[str, str, str], ...]:
+    """The files a Vibe kit writes, (path, mode, text): a note first, so that COPY makes
+    the folder 0755 (--chmod applies to the folders it creates), then the 0644 managed
+    config and notes. None for another agent."""
+    if agent != "vibe":
         return ()
-    return ((f"{MANAGED_CONFIG_DIR}/README.chol", "0755", MANAGED_CONFIG_NOTE), (MANAGED_CONFIG_FILE, "0644", text))
+    return (
+        (f"{MANAGED_CONFIG_DIR}/README.chol", "0755", MANAGED_CONFIG_NOTE),
+        (MANAGED_CONFIG_FILE, "0644", settings),
+        (VIBE_NOTES, "0644", notes),
+    )
+
+
+def yaml_script(script: str) -> tuple[str, ...]:
+    """A script as the `|` block of a hook command (indented under `- |`)."""
+    return ("            - |", *(f"              {line}" if line else "" for line in script.rstrip("\n").split("\n")))
+
+
+def shell_hook(script: str, arguments: Sequence[str], description: str) -> tuple[str, ...]:
+    """A root hook running script with /bin/sh, arguments as $1... (quoted YAML strings)."""
+    return (
+        "        - command:",
+        "            - /bin/sh",
+        "            - -c",
+        *yaml_script(script),
+        "            - sh",
+        *(f"            - {json.dumps(argument)}" for argument in arguments),
+        '          user: "0"',
+        f"          description: {json.dumps(description)}",
+    )
+
+
+def vibe_hooks(agent: str, version: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The install and startup hooks of a Vibe sandbox, (install, startup); none for another agent."""
+    if agent != "vibe":
+        return (), ()
+    setup = shell_hook(VIBE_SETUP_SCRIPT, (), "Chol: vibe on PATH is Chol's, Vibe's notes in ~/.vibe")
+    install = shell_hook(VIBE_INSTALL_SCRIPT, (version,), f"Chol: Vibe {version} with uv, in {VIBE_ROOT}")
+    return (*install, *setup), setup
+
+
+def vibe_network_block(agent: str) -> tuple[str, ...]:
+    """A Vibe kit's network-policy capability: the install hosts, during install only."""
+    if agent != "vibe":
+        return ()
+    return (
+        "  - type: com.docker.sandbox/network-policy@1",
+        "    config:",
+        "      install:",
+        "        allow:",
+        *(f"          - {host}" for host in VIBE_INSTALL_HOSTS),
+    )
 
 
 def kit_build_block(images: Iterable[tuple[Tool, str]], files: Sequence[tuple[str, str, str]] = ()) -> str:
@@ -2726,16 +2812,16 @@ def kit_build_block(images: Iterable[tuple[Tool, str]], files: Sequence[tuple[st
     )
 
 
-def kit_lifecycle_block(mounts: Sequence[str], script: str) -> str:
-    """The kit's lifecycle capability mounting sandbox-only folders over project folders, or "" if none.
+def mount_hook(mounts: Sequence[str], script: str) -> tuple[str, ...]:
+    """The hook mounting sandbox-only folders over project folders, or () if none.
 
     The same hook runs at install (before the agent attaches) and at startup (after a restart,
     when the mounts are gone); it leaves a mounted folder alone. Paths are MOUNT_PATH-checked.
     """
     if not mounts:
-        return ""
+        return ()
     body = "\n".join(f"              {line}" if line else "" for line in script.rstrip("\n").split("\n"))
-    hook = (
+    return (
         "        - command:",
         "            - /usr/bin/python3",
         "            - -I",
@@ -2748,16 +2834,21 @@ def kit_lifecycle_block(mounts: Sequence[str], script: str) -> str:
         "          env: [WORKSPACE_DIR]",
         '          description: "Chol: sandbox-only folders over the project\'s (' + ", ".join(mounts) + ')"',
     )
-    return "\n".join(
-        (
-            "  - type: com.docker.sandbox/lifecycle@1",
-            "    config:",
-            "      install:",
-            *hook,
-            "      startup:",
-            *hook,
-        )
+
+
+def kit_lifecycle_block(
+    install: Sequence[str], startup: Sequence[str], capabilities: Sequence[str] = ()
+) -> str:
+    """The kit's lifecycle capability with its install and startup hooks (YAML lines), after
+    other capabilities' lines, or "" if there is nothing."""
+    hooks = (
+        ("  - type: com.docker.sandbox/lifecycle@1", "    config:")
+        + (("      install:", *install) if install else ())
+        + (("      startup:", *startup) if startup else ())
+        if install or startup
+        else ()
     )
+    return "\n".join((*capabilities, *hooks))
 
 
 def replace_marker(text: str, marker: str, block: str) -> str:
@@ -3051,6 +3142,7 @@ def project_entries(  # pylint: disable=too-many-arguments,too-many-positional-a
         f"name={name}",
         f"agent={agent or (agents[0] if agents else DEFAULT_AGENTS[0])}",
         f"agent_version={version}",
+        f"agent_command={VIBE_BIN if agent == 'vibe' else ''}",
         *(f"enabled={enabled}" for enabled in agents or DEFAULT_AGENTS),
         f"vcs_provider={project.vcs_provider or 'none'}",
         f"repo_url={repository.url}",
@@ -3125,6 +3217,7 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
         f"agents: {loaded.agent}",
         *((f"agent version: {loaded.agent_version}",) if loaded.agent_version else ()),
         *((f"agent settings: {short_digest(loaded.agent_settings)}",) if loaded.agent_settings else ()),
+        *((f"agent hooks: {short_digest(VIBE_INSTALL_SCRIPT + VIBE_SETUP_SCRIPT)}",) if loaded.agent == "vibe" else ()),
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
         *(f"env: {entry}" for entry in loaded.dev_kit_env),
@@ -3226,11 +3319,15 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
         raise ConfigError(f"kit folder must be an existing, empty folder (not a symlink): {output}")
     tools = project_tools(loaded)
     images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
-    lifecycle = kit_lifecycle_block(loaded.dev_kit_mounts, read_text(KIT_MOUNTS_SCRIPT))
-    build = kit_build_block(images, managed_config_files(loaded.agent_settings))
+    context = replace_marker(template_context, KIT_DEV_KITS_MARKER, "\n".join(loaded.dev_kit_context))
+    mounts = mount_hook(loaded.dev_kit_mounts, read_text(KIT_MOUNTS_SCRIPT))
+    vibe_install, vibe_startup = vibe_hooks(loaded.agent, loaded.agent_version)
+    lifecycle = kit_lifecycle_block(
+        (*vibe_install, *mounts), (*vibe_startup, *mounts), vibe_network_block(loaded.agent)
+    )
+    build = kit_build_block(images, agent_kit_files(loaded.agent, loaded.agent_settings, context))
     kit = replace_marker(replace_marker(template_kit, KIT_BUILD_MARKER, build), KIT_LIFECYCLE_MARKER, lifecycle)
     (output / f"{loaded.name}.yaml").write_text(kit, encoding="utf-8")
-    context = replace_marker(template_context, KIT_DEV_KITS_MARKER, "\n".join(loaded.dev_kit_context))
     (output / f"{loaded.name}-context.md").write_text(context, encoding="utf-8")
     return ()
 

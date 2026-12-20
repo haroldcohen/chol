@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# chol run [--config FILE] [-a AGENT]: attach to the project's sandbox. Create it first with
-# chol create. Checks the Claude settings and the network rules first, and warns
-# when the sandbox's live rules differ from the config (see chol plan).
+# chol run [--config FILE] [-a AGENT]: attach to the agent's sandbox. Create it first with
+# chol create. Checks the Claude settings (Claude) and the network rules first, and warns
+# when the sandbox's live rules differ from the config (see chol plan). Claude starts with
+# sbx run; Vibe is started by Chol in the project (the image's own Vibe is not Chol's).
 set -euo pipefail
 
 CHOL_USAGE="chol run [--config FILE] [-a AGENT]"
@@ -12,7 +13,8 @@ chol_parse_config_args "$@"
 chol_load_config
 chol_require_config_in_project
 chol_require_sbx
-chol_check_settings || exit 1
+chol_project_value agent_command AGENT_COMMAND
+[[ "$CHOL_AGENT" != "claude" ]] || chol_check_settings || exit 1
 rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 chol_smart_warnings
@@ -38,4 +40,5 @@ esac
 
 rm -f "$rules"
 trap - EXIT
-exec sbx run --name "$CHOL_SANDBOX"
+[[ -n "$AGENT_COMMAND" ]] || exec sbx run --name "$CHOL_SANDBOX"
+exec sbx exec -it "$CHOL_SANDBOX" -- sh -c 'cd "$1" && exec "$2"' sh "$(chol_project_root)" "$AGENT_COMMAND"
