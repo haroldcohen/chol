@@ -105,12 +105,21 @@ A sandbox created before Chol 0.9 is named after the project alone (`my-app`): C
 still uses it for Claude, with a notice. Recreate it (`chol destroy`, then `chol create`)
 to give it its new name.
 
-Generates the kit on the host (`~/.local/share/chol/kits/<project>-<agent>/`, outside the
-project), copies the skills of `[smart.agents.skills]` into the project, creates the sandbox, asks for the GitHub token (stored for this sandbox
-only), sets the agent's git identity and the SSH-to-HTTPS rewrite inside the sandbox,
-restores the agent's memory from the latest backup (if any), applies the network rules,
-installs the tools listed in `[project.tools]` and runs `chol verify`. If any step
-fails, the sandbox is removed. Your host git config (remote, identity) is never touched.
+Creates one sandbox per enabled agent (only AGENT's with `-a AGENT`), and skips those
+that already exist: after enabling a new agent, `chol create` makes just its sandbox. It
+prints, in blue, how many sandboxes it will create, and at the end the command that opens
+each one.
+
+It copies the skills of `[smart.agents.skills]` into the project once, then for each
+sandbox: generates the kit on the host (`~/.local/share/chol/kits/<project>-<agent>/`,
+outside the project), creates the sandbox, asks for the agent's API key if it needs one
+(Vibe: Mistral) and the GitHub token (both stored for this sandbox only), sets the
+agent's git identity and the SSH-to-HTTPS rewrite inside the sandbox, restores the
+agent's memory from the latest backup (if any), applies the network rules, installs the
+tools listed in `[project.tools]` and runs `chol verify`. If any step fails, or on
+Ctrl-C, every sandbox this run created is removed (with its kit and build record): the
+project keeps the sandboxes it had before. Your host git config (remote, identity) is
+never touched.
 
 ## Start working
 
@@ -130,8 +139,10 @@ use a terminal that supports OSC 52 (kitty, WezTerm, foot, Alacritty).
 ## Agents: Claude Code and Mistral Vibe
 
 One project, one `chol.toml`, one sandbox per agent. Enable the agents you use; the
-first is the default, and `-a NAME` (`--agent NAME`) picks another on every sandbox
-command (`create`, `run`, `plan`, `apply`, `verify`, `log`, `policy`, `destroy`):
+first is the default. `chol create`, `plan`, `apply` and `destroy` cover every sandbox
+of the project; the other sandbox commands (`run`, `verify`, `log`, `policy`,
+`settings`, `import`) work on the default agent's, and `-a NAME` (`--agent NAME`) picks
+another (`chol create -a NAME` creates only that one):
 
 ```toml
 [project.agents]
@@ -139,11 +150,13 @@ enabled = ["claude", "vibe"]
 ```
 
 ```bash
-chol create -a vibe   # sandbox my-app-vibe: asks for your Mistral API key (stored for this sandbox only)
+chol create           # my-app-claude and my-app-vibe: asks for your Mistral API key (stored for this sandbox only)
+chol run              # starts Claude in the project
 chol run -a vibe      # starts Vibe in the project
-chol plan -a vibe
-chol destroy -a vibe
 ```
+
+`chol plan` and `chol apply` also list an enabled agent without a sandbox (`chol create`
+makes it) and a sandbox whose agent is no longer enabled (`chol destroy` removes it).
 
 Both sandboxes mount the same project folder, read-write. Two agents editing the same
 files at once is up to you: git shows the conflicts.
@@ -157,15 +170,22 @@ updated with Chol's releases). To use another, at least 3.2.4:
 version = "3.2.7"
 ```
 
-**Vibe's settings** are not in the project: the kit writes them, from
-`src/share/vibe-settings.toml`, to `/etc/mistral-vibe/managed_config.toml` in the
-sandbox, owned by root. Vibe reads them in every session, over its other settings:
-permission prompts stay on (no auto-approve, whatever the flags or `/config` say),
-nothing outside the project, web pages fetched through the sandbox's network rules,
-the protected files below denied to its file tools, the project's secrets (`.env`,
-`secrets/`, `*.pem`, `*.key`) denied to its read tools, and Claude's denied commands
-(git remotes, force pushes, credentials) denied to its shell. Vibe's sandbox notes go
-to `~/.vibe/AGENTS.md`; the project's own `AGENTS.md` comes first.
+**Vibe's settings are yours**, in the project's `.vibe/config.toml` (Vibe asks once
+whether to trust the folder). Its default mode is accept-edits: Chol writes
+`default_approval_policy = "accept-edits"` to the sandbox's `~/.vibe/config.toml` when
+that file is missing, and your project file wins over it.
+
+**Chol's locks** come on top: the kit writes them, from `src/share/vibe-settings.toml`,
+to `/etc/mistral-vibe/managed_config.toml` in the sandbox, owned by root, where they win
+over every other setting. `chol settings -a vibe` prints them (nothing to copy). They
+are: no auto-approve (whatever the flags or `/config` say), nothing outside the project,
+web pages fetched through the sandbox's network rules (not by Mistral's servers), no
+telemetry or update checks, the protected files below denied to its file tools, the
+project's secrets (`.env`, `secrets/`, `*.pem`, `*.key`) denied to its read tool, and
+Claude's denied commands (git remotes, force pushes, credentials) denied to its shell.
+A list there replaces yours: a `denylist` of `[tools.bash]`, `[tools.write_file]`,
+`[tools.edit]` or `[tools.read_file]` in your `.vibe/config.toml` is ignored. Vibe's
+sandbox notes go to `~/.vibe/AGENTS.md`; the project's own `AGENTS.md` comes first.
 
 **Protected files.** No agent can edit them with its file tools, in any sandbox: the
 config (`chol.toml`), `.sbx/`, `.claude/settings.json` and `settings.local.json`,
@@ -190,12 +210,12 @@ version, that its settings are owned by root and not writable by the agent, and 
 Edit `chol.toml`, then:
 
 ```bash
-chol plan     # what would change: + added, - removed, ~ skill that differs (reads only)
-chol apply    # shows the plan, asks, applies (network rules and skills), checks again
+chol plan     # what would change, sandbox by sandbox: + added, - removed, ~ skill that differs (reads only)
+chol apply    # shows every plan, asks once, applies (network rules and skills), checks again
 ```
 
-Only this sandbox's own local rules are managed: global, org and kit rules are listed,
-never changed. A rule added by hand with `sbx policy` is removed by `chol apply`.
+Both cover every sandbox of the project. Only each sandbox's own local rules are
+managed: global, org and kit rules are listed, never changed. A rule added by hand with `sbx policy` is removed by `chol apply`.
 `chol run` warns when the live rules differ from the config.
 
 The image, tools, mounts and secrets still need a recreate (below). `chol create`
@@ -212,12 +232,15 @@ Recreate needed (chol destroy, then chol create): the sandbox was built from ano
 A sandbox created before this record existed is reported as not recorded: recreate it
 once to start tracking.
 
-## Remove or recreate the sandbox
+## Remove or recreate the sandboxes
 
-Always remove it with `chol destroy`, not `sbx rm`: it backs up the agent's memory and
-history (Claude's `~/.claude`, without credentials or skills; Vibe's `~/.vibe`, without
-`.env` or Chol's notes) to `~/.local/share/sbx-memory/<project>/<agent>-<date>.tgz` first,
-and aborts if the backup fails. `chol create` restores the agent's latest backup.
+Always remove them with `chol destroy`, not `sbx rm`. It lists every sandbox of the
+project (including one whose agent is no longer enabled), asks once, then for each:
+backs up the agent's memory and history (Claude's `~/.claude`, without credentials or
+skills; Vibe's `~/.vibe`, without `.env` or Chol's notes) to
+`~/.local/share/sbx-memory/<project>/<agent>-<date>.tgz` and removes the sandbox. If a
+backup fails, it stops: that sandbox and the next ones are kept. `chol create` restores
+each agent's latest backup.
 
 ```bash
 chol destroy
@@ -389,7 +412,7 @@ groups the config does not deny (tunnels, request catchers, cloud metadata...).
 
 ```bash
 chol check network config chol.toml   # network values of a config
-chol check settings                   # .claude/settings.json (and .local) against the config
+chol check settings                   # .claude/settings.json (and .local) against the config (Claude only)
 chol verify                           # boundary checks from the host
 chol log                              # recent network requests: what was allowed or blocked
 chol policy                           # active network rules of the sandbox (wide table, in less -S)

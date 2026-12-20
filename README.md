@@ -27,7 +27,7 @@ Chol lets the agent go fast and keeps everything else out of reach.
 - 🛡️ **Rules that can't be faked.** `gіthub.com` with a Cyrillic `і`? `2130706433` hiding `127.0.0.1`? Chol checks every rule for 25 spoofing tricks and refuses to start if one matches.
 - 📄 **Sandboxing as code.** Everything lives in `chol.toml`, versioned with your project. `chol plan` shows the changes, `chol apply` makes them, like Terraform.
 - 🔁 **Rebuild anytime.** `chol destroy` then `chol create` gives you a fresh sandbox, with the agent's memory restored.
-- 🤖 **Claude Code, Mistral Vibe, or both.** One config, one sandbox per agent: `chol run` for Claude, `chol run -a vibe` for Vibe.
+- 🤖 **Claude Code, Mistral Vibe, or both.** One config, one sandbox per agent, all created at once: `chol run` for Claude, `chol run -a vibe` for Vibe.
 - 🚫 **The agent can't loosen its own leash.** It can read the config that confines it, never edit it.
 
 ## Get started in 2 minutes
@@ -88,13 +88,13 @@ private-networks = "deny"         # private, CGNAT, loopback, link-local, NAT64
 
 ```bash
 chol settings > .claude/settings.json   # the safe Claude settings
-chol create                             # builds the sandbox
+chol create                             # builds the sandbox (one per enabled agent)
 chol run                                # opens Claude Code inside it
 ```
 
 That's it. Claude works in your project. Everything else is out of reach.
 
-**Mistral Vibe too?** Enable it next to Claude, then give every command `-a vibe`:
+**Mistral Vibe too?** Enable it next to Claude:
 
 ```toml
 [project.agents]
@@ -102,9 +102,12 @@ enabled = ["claude", "vibe"]   # the first is the default
 ```
 
 ```bash
-chol create -a vibe   # its own sandbox, asks for your Mistral API key
-chol run -a vibe
+chol create           # makes the missing sandbox, asks for your Mistral API key
+chol run -a vibe      # opens Vibe in its own sandbox
 ```
+
+Vibe reads your settings from the project's `.vibe/config.toml`. Chol only locks what
+keeps the sandbox safe (no auto-approve, the protected files); `chol settings -a vibe` shows it.
 
 ## What you can add
 
@@ -121,16 +124,17 @@ See [`src/config.example.toml`](src/config.example.toml) for every option.
 
 ## Everyday commands
 
-Each command works on the default agent's sandbox; add `-a vibe` for Vibe's.
+`create`, `plan`, `apply` and `destroy` cover every sandbox of the project. The others
+work on the default agent's sandbox; add `-a vibe` for Vibe's.
 
 | Command | |
 |---|---|
 | `chol run` | Start working in the sandbox |
-| `chol plan` | Show what changed in `chol.toml` |
-| `chol apply` | Apply those changes |
+| `chol plan` | Show what changed in `chol.toml`, for every sandbox |
+| `chol apply` | Apply those changes, with one confirmation |
 | `chol log` | What the agent tried to reach, allowed or blocked |
 | `chol verify` | Check the sandbox's walls from the host |
-| `chol destroy` | Remove the sandbox (memory is backed up) |
+| `chol destroy` | Remove every sandbox (memory is backed up) |
 
 ## Learn more
 
