@@ -2,6 +2,9 @@
 # kit to /etc/mistral-vibe/managed_config.toml (root-owned, outside the project).
 # Vibe 3.2.4+ reads it in every session and it wins over every other layer (the
 # project's and the user's config.toml, VIBE_* variables, CLI flags, agent profiles).
+# Locks only: every other setting is the user's, in the project's .vibe/config.toml.
+# Defaults the user can change (accept-edits) go to the sandbox's ~/.vibe/config.toml,
+# written by the kit only if missing.
 #
 # Maintained by hand next to share/claude-settings.toml until one format covers every
 # agent: keep the two in step (protected files, denied commands, secrets).
@@ -15,13 +18,13 @@
 
 # The agent can't switch the session to auto-approve (--auto-approve, Shift+Tab, /config)
 enable_auto_approve = false
-default_approval_policy = "ask"
 enable_update_checks = false
 enable_telemetry = false
 # Nothing outside the project, for every tool (bash included)
 outside_workdir = "deny"
 
-# Pages fetched from the sandbox, through its network rules (not by Mistral's servers)
+# Pages fetched from the sandbox, through its network rules: "auto" lets Mistral's
+# servers fetch any page, outside the sandbox's network rules
 [tools.web_fetch]
 source = "local"
 
@@ -58,15 +61,6 @@ denylist = [
 
 # Secrets in the project (outside it, outside_workdir already denies)
 [tools.read_file]
-denylist = [
-  "**/.env",
-  "**/.env.*",
-  "**/secrets/**",
-  "**/*.pem",
-  "**/*.key",
-]
-
-[tools.grep]
 denylist = [
   "**/.env",
   "**/.env.*",

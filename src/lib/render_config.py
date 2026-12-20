@@ -93,6 +93,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -2734,12 +2735,29 @@ rm -rf /tmp/chol-vibe-uv-cache
 # Run as root at install and startup: `vibe` on PATH is Chol's (plain `sbx run` too), and
 # Vibe's notes are in place (the agent owns ~/.vibe: it can remove them; a restart puts
 # them back). A symlink planted at AGENTS.md is removed, not followed.
+# Defaults the user can change: the project's .vibe/config.toml wins over this file.
+# Vibe's own default is accept-edits, but a GrowthBook experiment (below this layer) can
+# move it; written only when the file is missing, never replaced.
+VIBE_USER_CONFIG = f"{VIBE_HOME}/config.toml"
+VIBE_USER_DEFAULTS = (
+    "# Written by Chol when missing, never replaced: yours to change.",
+    "# A project .vibe/config.toml wins over it. Chol locks: /etc/mistral-vibe/managed_config.toml",
+    'default_approval_policy = "accept-edits"',
+)
+
+# ~/.vibe is the agent's: no file there is followed as root (noclobber = O_EXCL, which
+# refuses a planted symlink, even a dangling one).
 VIBE_SETUP_SCRIPT = f"""set -e
 if [ -d /home/agent/.local/bin ]; then ln -sfn {VIBE_BIN} /home/agent/.local/bin/vibe; fi
 if [ ! -d {VIBE_HOME} ]; then install -d -m 0700 -o agent -g "$(id -gn agent)" {VIBE_HOME}; fi
 rm -f {VIBE_HOME}/AGENTS.md
 cp {VIBE_NOTES} {VIBE_HOME}/AGENTS.md
 chmod 0644 {VIBE_HOME}/AGENTS.md
+if [ ! -e {VIBE_USER_CONFIG} ] && [ ! -L {VIBE_USER_CONFIG} ]; then
+  (set -C; printf '%s\\n' {" ".join(shlex.quote(line) for line in VIBE_USER_DEFAULTS)} > {VIBE_USER_CONFIG})
+  chown agent:"$(id -gn agent)" {VIBE_USER_CONFIG}
+  chmod 0644 {VIBE_USER_CONFIG}
+fi
 """
 
 
