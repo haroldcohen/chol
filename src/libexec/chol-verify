@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# chol verify [--config FILE]: check the sandbox boundary from the host, without
+# chol verify [--config FILE] [-a AGENT]: check the sandbox boundary from the host, without
 # asking the agent. Exit code: 0 every check passed, 1 a check failed.
 # The project is the git repository of the current folder.
 set -uo pipefail
 
-CHOL_USAGE="chol verify [--config FILE]"
+CHOL_USAGE="chol verify [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 

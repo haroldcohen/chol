@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chol apply [--config FILE]: make the sandbox's live network rules and the project's
+# chol apply [--config FILE] [-a AGENT]: make the sandbox's live network rules and the project's
 # skills (.claude/skills/, from [smart.agents.skills]) match the config, without
 # recreating the sandbox: shows the plan, asks for confirmation once, applies, checks.
 # Skills are installed at the commits the plan showed. Then reports what only a
@@ -9,7 +9,7 @@
 # 3 cancelled.
 set -euo pipefail
 
-CHOL_USAGE="chol apply [--config FILE]"
+CHOL_USAGE="chol apply [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 

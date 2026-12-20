@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chol import [--config FILE] [--sessions] [--force]: bring the Claude memory of a project
+# chol import [--config FILE] [-a AGENT] [--sessions] [--force]: bring the Claude memory of a project
 # used outside chol into its next sandbox. Packs the host's ~/.claude/projects/<folder>/
 # memory (with --sessions, the session transcripts too) as a backup that `chol create`
 # restores, in the same format as `chol destroy`'s. Runs on the host, before `chol create`.
@@ -8,7 +8,7 @@
 # Only regular files and folders: a symlink or other file type stops the import.
 set -euo pipefail
 
-CHOL_USAGE="chol import [--config FILE] [--sessions] [--force]"
+CHOL_USAGE="chol import [--config FILE] [-a AGENT] [--sessions] [--force]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
@@ -20,7 +20,8 @@ while [[ $# -gt 0 ]]; do
     --sessions) SESSIONS=1; shift ;;
     --force)    FORCE=1; shift ;;
     -h | --help) echo "usage: ${CHOL_USAGE}"; exit 0 ;;
-    --config)   [[ $# -ge 2 ]] || chol_die "--config needs a file"; config_args+=("$1" "$2"); shift 2 ;;
+    --config | -a | --agent)
+                [[ $# -ge 2 ]] || chol_die "$1 needs a value"; config_args+=("$1" "$2"); shift 2 ;;
     *)          config_args+=("$1"); shift ;;
   esac
 done
@@ -29,6 +30,7 @@ chol_parse_config_args ${config_args[@]+"${config_args[@]}"}
 chol_load_config
 chol_require_config_in_project
 chol_require_sbx
+[[ "$CHOL_AGENT" == "claude" ]] || chol_die "chol import brings Claude's memory only (agent '${CHOL_AGENT}')."
 
 PROJECT_DIR="$(chol_project_root)"
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"

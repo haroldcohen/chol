@@ -99,7 +99,7 @@ only agent for now). The rules it needs beyond what its sbx kit allows, such as 
 updates, come from `lib/agents/claude.toml` and are added automatically: no need to
 list them in your config.
 
-Generates the kit on the host (`~/.local/share/chol/kits/<project>/`, outside the
+Generates the kit on the host (`~/.local/share/chol/kits/<project>-<agent>/`, outside the
 project), copies the skills of `[smart.agents.skills]` into the project, creates the sandbox, asks for the GitHub token (stored for this sandbox
 only), sets the agent's git identity and the SSH-to-HTTPS rewrite inside the sandbox,
 restores Claude's memory from the latest backup (if any), applies the network rules,
@@ -136,7 +136,7 @@ never changed. A rule added by hand with `sbx policy` is removed by `chol apply`
 
 The image, tools, mounts and secrets still need a recreate (below). `chol create`
 records what it built the sandbox from (tools and dev-kits, version control and git
-identity, kit, `.sbx/<project>/env`), on the host in `~/.local/share/chol/builds/<project>.state`.
+identity, kit, `.sbx/<project>/env`), on the host in `~/.local/share/chol/builds/<project>-<agent>.state`.
 `chol plan` and `chol apply` compare it with the config and list what only a recreate
 changes; `chol run` warns:
 

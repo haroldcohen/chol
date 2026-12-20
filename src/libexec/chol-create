@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# chol create [--config FILE]: create and configure the
-# project's sandbox. Run once, from the host, in the project (git repository).
+# chol create [--config FILE] [-a AGENT]: create and configure the
+# project's sandbox for one agent (<project>-<agent>). Run once, from the host, in the project (git repository).
 #
 # Host safety: no git command runs in the project (remote and identity untouched;
 # .git/config is read as a plain file). Git config is written inside the sandbox
@@ -8,7 +8,7 @@
 # If anything fails, the sandbox is removed.
 set -euo pipefail
 
-CHOL_USAGE="chol create [--config FILE]"
+CHOL_USAGE="chol create [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
@@ -19,15 +19,15 @@ chol_require_sbx
 
 SANDBOX="$CHOL_SANDBOX"
 PROJECT_DIR="$(chol_project_root)"
-# The agent the sandbox runs: [project.agents] enabled (only claude for now).
-chol_project_value agent AGENT
+# The agent the sandbox runs: -a AGENT, or the first of [project.agents] enabled (only claude for now).
+AGENT="$CHOL_AGENT"
 [[ "$AGENT" == "claude" ]] || chol_die "unsupported agent '${AGENT}': only claude for now."
 chol_project_value vcs_provider VCS_PROVIDER
 chol_project_value repo_url REPO_URL
 chol_project_value repo_slug REPO_SLUG
 chol_project_value git_name GIT_NAME
 chol_project_value git_email GIT_EMAIL
-KIT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chol/kits/${CHOL_PROJECT}"
+KIT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chol/kits/${SANDBOX}"
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
 
 # --- Preconditions --------------------------------------------------------
@@ -152,7 +152,7 @@ fi
 
 # --- 4. Restore Claude's memory from the latest backup (if any) ------------
 # Extracted inside the sandbox only; the host never unpacks it.
-latest="$(ls -1 "$BACKUP_DIR"/claude-*.tgz 2>/dev/null | sort | tail -n 1 || true)"
+latest="$(ls -1 "$BACKUP_DIR"/"${AGENT}"-*.tgz 2>/dev/null | sort | tail -n 1 || true)"
 if [[ -n "$latest" ]]; then
   echo "== Restoring memory from ${latest}"
   sbx cp "$latest" "${SANDBOX}:/tmp/claude-memory.tgz"
@@ -228,10 +228,10 @@ done
 
 # --- 7. Verify --------------------------------------------------------------
 echo "== Verify"
-"${CHOL_ROOT}/bin/chol" verify --config "$CHOL_CONFIG" || chol_die "boundary checks failed."
+"${CHOL_ROOT}/bin/chol" verify --config "$CHOL_CONFIG" -a "$AGENT" || chol_die "boundary checks failed."
 
 DONE=1
 # What this sandbox was built from: chol plan, apply and run compare it with the config
 chol_build_save || echo "WARNING: could not record the sandbox's build: chol plan will not detect tool or kit changes." >&2
 echo
-echo "Sandbox '${SANDBOX}' is ready. Attach with: chol run"
+echo "Sandbox '${SANDBOX}' is ready. Attach with: chol run${CHOL_AGENT_ARG:+ -a ${AGENT}}"

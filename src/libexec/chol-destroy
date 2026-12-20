@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chol destroy [--config FILE]: back up Claude's memory and history from the sandbox,
+# chol destroy [--config FILE] [-a AGENT]: back up Claude's memory and history from the sandbox,
 # then remove the sandbox. chol create restores the latest backup into the next one.
 #
 # Host safety: the backup is packed INSIDE the sandbox and copied out as a single
@@ -8,13 +8,14 @@
 # committed), in the same folder as the kits' (sbx-rm.sh), so either can restore it.
 set -euo pipefail
 
-CHOL_USAGE="chol destroy [--config FILE]"
+CHOL_USAGE="chol destroy [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
 chol_load_config
 chol_require_sbx
+[[ "$CHOL_AGENT" == "claude" ]] || chol_die "unsupported agent '${CHOL_AGENT}': only claude for now."
 
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
 TMP_IN_SANDBOX="/tmp/claude-memory.tgz"
@@ -32,7 +33,7 @@ sbx exec "$CHOL_SANDBOX" -- sh -c "
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
-backup="${BACKUP_DIR}/claude-$(date +%Y%m%d-%H%M%S).tgz"
+backup="${BACKUP_DIR}/${CHOL_AGENT}-$(date +%Y%m%d-%H%M%S).tgz"
 sbx cp "${CHOL_SANDBOX}:${TMP_IN_SANDBOX}" "$backup" || chol_die "could not copy the backup out: nothing removed."
 [[ -s "$backup" ]] || { rm -f "$backup"; chol_die "backup is empty: nothing removed."; }
 chmod 600 "$backup"

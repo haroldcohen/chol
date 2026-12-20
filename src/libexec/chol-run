@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# chol run [--config FILE]: attach to the project's sandbox. Create it first with
+# chol run [--config FILE] [-a AGENT]: attach to the project's sandbox. Create it first with
 # chol create. Checks the Claude settings and the network rules first, and warns
 # when the sandbox's live rules differ from the config (see chol plan).
 set -euo pipefail
 
-CHOL_USAGE="chol run [--config FILE]"
+CHOL_USAGE="chol run [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 

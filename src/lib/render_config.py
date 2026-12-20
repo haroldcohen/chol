@@ -58,7 +58,8 @@ git fetch rules for their GitHub repositories; they are part of the build record
 `query` runs every check above, then prints one value list of the merged config, each entry followed by a NUL byte
 (read in bash with `mapfile -d ''`; never evaluated):
 
-    project              name=, vcs_provider=, repo_url=, repo_slug=, git_name=, git_email=
+    project              name=, agent= (the first), enabled= (one per agent), vcs_provider=, repo_url=,
+                         repo_slug=, git_name=, git_email=
     allow-hosts          hosts and IP ranges to allow
     deny-hosts           hosts and IP ranges to deny
     http-rules           decision|host|METHOD|path (empty path = all paths)
@@ -2852,6 +2853,7 @@ def project_entries(project: ProjectSettings, name: str, agents: tuple[str, ...]
     return (
         f"name={name}",
         f"agent={agents[0] if agents else DEFAULT_AGENTS[0]}",
+        *(f"enabled={agent}" for agent in agents or DEFAULT_AGENTS),
         f"vcs_provider={project.vcs_provider or 'none'}",
         f"repo_url={repository.url}",
         f"repo_slug={repository.slug}",

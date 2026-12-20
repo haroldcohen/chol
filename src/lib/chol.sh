@@ -26,20 +26,23 @@ chol_project_root() {
   pwd -P
 }
 
-# Parse `--config FILE` (the only option for now) into CHOL_CONFIG_ARG.
+# Parse `--config FILE` into CHOL_CONFIG_ARG and `-a|--agent NAME` into CHOL_AGENT_ARG.
 chol_parse_config_args() {
   CHOL_CONFIG_ARG=""
+  CHOL_AGENT_ARG=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --config)   [[ $# -ge 2 ]] || chol_die "--config needs a file"; CHOL_CONFIG_ARG="$2"; shift 2 ;;
-      --config=*) CHOL_CONFIG_ARG="${1#--config=}"; shift ;;
-      *)          chol_die "unknown argument: '$1' (usage: ${CHOL_USAGE:-chol COMMAND [--config FILE]})" ;;
+      --config)     [[ $# -ge 2 ]] || chol_die "--config needs a file"; CHOL_CONFIG_ARG="$2"; shift 2 ;;
+      --config=*)   CHOL_CONFIG_ARG="${1#--config=}"; shift ;;
+      -a | --agent) [[ $# -ge 2 ]] || chol_die "$1 needs an agent name"; CHOL_AGENT_ARG="$2"; shift 2 ;;
+      --agent=*)    CHOL_AGENT_ARG="${1#--agent=}"; shift ;;
+      *)            chol_die "unknown argument: '$1' (usage: ${CHOL_USAGE:-chol COMMAND [--config FILE] [-a AGENT]})" ;;
     esac
   done
 }
 
 # Set CHOL_CONFIG (absolute, physical), CHOL_CONFIG_IN_PROJECT (its path relative
-# to the project root, empty if outside), CHOL_PROJECT and CHOL_SANDBOX.
+# to the project root, empty if outside), CHOL_PROJECT, CHOL_AGENT and CHOL_SANDBOX.
 # Config: --config FILE, or chol.toml at the project root.
 # The config a sandbox is built or changed from must be in the project: shared with
 # the team, and protected by its Edit(./<path>) deny rule.
@@ -62,14 +65,43 @@ chol_load_config() {
   esac
 
   local entries entry
+  local -a enabled=()
   mapfile -d '' -t entries < <(chol_query project) || true
   CHOL_PROJECT=""
   for entry in ${entries[@]+"${entries[@]}"}; do
     [[ "$entry" == name=* ]] && CHOL_PROJECT="${entry#name=}"
+    [[ "$entry" == enabled=* ]] && enabled+=("${entry#enabled=}")
   done
   # Checked again here: used as the sandbox name in sbx commands.
   [[ "$CHOL_PROJECT" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || chol_die "cannot read a valid project name from ${CHOL_CONFIG}."
+  (( ${#enabled[@]} )) || chol_die "cannot read the enabled agents from ${CHOL_CONFIG}."
+
+  # The agent: -a NAME, or the first of [project.agents] enabled. One sandbox per agent.
+  CHOL_AGENT="${CHOL_AGENT_ARG:-${enabled[0]}}"
+  [[ "$CHOL_AGENT" =~ ^[a-z0-9][a-z0-9-]*$ ]] || chol_die "invalid agent name: '${CHOL_AGENT}'."
+  local found=0
+  for entry in "${enabled[@]}"; do [[ "$entry" == "$CHOL_AGENT" ]] && found=1; done
+  [[ "$found" == 1 ]] \
+    || chol_die "agent '${CHOL_AGENT}' is not enabled in ${CHOL_CONFIG} ([project.agents] enabled: ${enabled[*]})."
+  CHOL_SANDBOX="${CHOL_PROJECT}-${CHOL_AGENT}"
+  chol_legacy_sandbox
+}
+
+# Is there a sandbox with this exact name? (sbx ls, first column)
+chol_sbx_has() {
+  sbx ls | awk -v name="$1" '$1 == name { found = 1 } END { exit !found }'
+}
+
+# Sandboxes made before one sandbox per agent are named after the project alone, and
+# always run Claude. Keep using such a sandbox (with a notice) until it is recreated.
+# Only on the host (sbx), only when the new name is not taken.
+chol_legacy_sandbox() {
+  [[ "$CHOL_AGENT" == "claude" ]] || return 0
+  command -v sbx >/dev/null || return 0
+  chol_sbx_has "$CHOL_SANDBOX" && return 0
+  chol_sbx_has "$CHOL_PROJECT" || return 0
   CHOL_SANDBOX="$CHOL_PROJECT"
+  echo "NOTE: sandbox '${CHOL_PROJECT}' has the old name: recreate it (chol destroy, then chol create) to name it '${CHOL_PROJECT}-claude'." >&2
 }
 
 # Print one value list of the merged, checked config (NUL-terminated entries).
@@ -145,7 +177,7 @@ chol_require_sbx() {
 }
 
 chol_sandbox_exists() {
-  sbx ls | grep -q "^${CHOL_SANDBOX} "
+  chol_sbx_has "$CHOL_SANDBOX"
 }
 
 # --- Build record: what chol create fixed in the sandbox ---------------------------
@@ -153,8 +185,9 @@ chol_sandbox_exists() {
 # and run compare it with the config: tools, version control, git identity, kit
 # templates and the .sbx/<project>/env file need a recreate, not chol apply.
 
+# One record per sandbox (<project>-<agent>; an old-name sandbox keeps <project>).
 chol_build_record() {
-  echo "${XDG_DATA_HOME:-$HOME/.local/share}/chol/builds/${CHOL_PROJECT}.state"
+  echo "${XDG_DATA_HOME:-$HOME/.local/share}/chol/builds/${CHOL_SANDBOX}.state"
 }
 
 # Print the current build entries (NUL-terminated): the build query, plus the env file.

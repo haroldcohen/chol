@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# chol policy [--config FILE]: list the sandbox's active network rules, with why any
+# chol policy [--config FILE] [-a AGENT]: list the sandbox's active network rules, with why any
 # are inactive or suppressed (sbx policy ls --wide). Reads only. Runs on the host
 # (needs sbx). In a terminal, the wide table opens in `less -S` (scroll sideways).
 # Config: --config FILE, or chol.toml at the project root (git repository).
 set -euo pipefail
 
-CHOL_USAGE="chol policy [--config FILE]"
+CHOL_USAGE="chol policy [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
