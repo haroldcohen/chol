@@ -6,8 +6,9 @@
 
 Desired state: a rules file (`render_config.py query network-rules`, written by
 the chol commands: NUL-terminated "decision|host" and "decision|host|METHOD|path"),
-checked by check_network_rules.py first. An empty or truncated rules file is
-refused: it would remove every rule. Actual state: `sbx policy ls SANDBOX --json`, read
+checked by check_network_rules.py first. A truncated rules file is refused; an
+empty one only when the sandbox has rules it would remove (a config with no rule
+of its own, on a sandbox without any, is in sync). Actual state: `sbx policy ls SANDBOX --json`, read
 every time (no state file). Only the editable local rules scoped to this sandbox
 are managed; global, org, kit and default rules are listed, never changed.
 
@@ -274,25 +275,26 @@ def run_sbx(command: Iterable[str]) -> str:
 
 
 def read_desired(rules_file: Path) -> frozenset[Rule]:
-    """The desired rules of a rules file; never empty."""
+    """The desired rules of a rules file (may be empty: see current_plan)."""
     try:
         text = rules_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise StateError(f"cannot read {rules_file}: {error}") from error
-    rules = desired_rules_of_entries(text)
-    if not rules:
-        raise StateError(f"no rule in {rules_file}: refusing to remove every rule of the sandbox")
-    return rules
+    return desired_rules_of_entries(text)
 
 
 def current_plan(sandbox: str, source: Path) -> Plan:
-    """Read both states and compare them."""
+    """Read both states and compare them. An empty rules file never removes a rule:
+    it may be a failed or truncated write, not a config without rules."""
     desired = read_desired(source)
     try:
         document = json.loads(run_sbx(("sbx", "policy", "ls", sandbox, "--json")))
     except json.JSONDecodeError as error:
         raise StateError(f"'sbx policy ls {sandbox} --json' did not print JSON: {error}") from error
-    return plan_of(desired, network_rules(document), sandbox)
+    plan = plan_of(desired, network_rules(document), sandbox)
+    if not desired and plan.remove:
+        raise StateError(f"no rule in {source}: refusing to remove every rule of the sandbox")
+    return plan
 
 
 def confirmed() -> bool:
