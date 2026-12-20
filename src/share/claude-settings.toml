@@ -15,9 +15,23 @@
 attribution.sessionUrl = false
 permissions.disableBypassPermissionsMode = "disable"
 permissions.deny = [
+  # Protected files: no agent edits them, in any sandbox (the config's own path is
+  # added by render_config.py, installed skills by [smart.agents.skills]). Other
+  # agents' settings and instruction files too: AGENTS.md belongs to Vibe.
   "Edit(./.claude/settings.json)",
-  "Edit(./scripts/**)",
+  "Edit(./.claude/settings.local.json)",
   "Edit(./.sbx/**)",
+  "Edit(./.vibe/**)",
+  "Edit(./.agents/**)",
+  "Edit(./.mcp.json)",
+  "Edit(./.git/hooks/**)",
+  "Edit(./.git/config)",
+  "Edit(./.envrc)",
+  "Edit(./.vscode/**)",
+  "Edit(./.idea/**)",
+  "Edit(./AGENTS.md)",
+  "Edit(./**/AGENTS.md)",
+  "Edit(./scripts/**)",
   "Bash(git remote add:*)",
   "Bash(git remote remove:*)",
   "Bash(git remote rename:*)",
