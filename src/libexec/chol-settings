@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
-# chol settings [--config FILE]: print the Claude settings to use, as JSON: the required
-# and recommended settings of share/claude-settings.toml merged with the config's permissions.
-# New project: chol settings > .claude/settings.json
-# Existing settings: merge them in by hand; chol check settings lists what is missing or forbidden.
+# chol settings [--config FILE] [-a AGENT]: print an agent's settings.
+# Claude: the settings to use, as JSON: the required and recommended settings of
+# share/claude-settings.toml merged with the config's permissions.
+#   New project: chol settings > .claude/settings.json
+#   Existing settings: merge them in by hand; chol check settings lists what is missing or forbidden.
+# Vibe: Chol's locks (share/vibe-settings.toml + the config's path), as TOML, for reading
+# only: the kit writes them into the sandbox (/etc/mistral-vibe/managed_config.toml).
+# Every other setting is yours, in the project's .vibe/config.toml.
 set -euo pipefail
 
-CHOL_USAGE="chol settings [--config FILE]"
+CHOL_USAGE="chol settings [--config FILE] [-a AGENT]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
 chol_load_config
-chol_query claude-settings
+case "$CHOL_AGENT" in
+  claude) chol_query claude-settings ;;
+  vibe)
+    printf '%s\n' \
+      "# Nothing to copy: Chol writes this file into the Vibe sandbox" \
+      "# (/etc/mistral-vibe/managed_config.toml), where it wins over every other layer." \
+      "# Your own settings go in the project's .vibe/config.toml." \
+      "# A change here (new Chol, or the config's path) needs a recreate: chol plan shows it."
+    chol_query agent-settings
+    ;;
+  *) chol_die "no settings for agent: ${CHOL_AGENT}" ;;
+esac

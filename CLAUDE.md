@@ -20,8 +20,8 @@ There is no build, test suite or linter config. `chol` is bash (`src/bin`, `src/
 ./install.sh                         # links ~/.local/bin/chol (or $CHOL_BIN_DIR/chol) to src/bin/chol
 
 src/bin/chol check network config|register|rules FILE...  # check_network_rules.py
-src/bin/chol check settings [--config FILE]   # .claude/settings.json (+ settings.local.json): required present, forbidden absent
-src/bin/chol settings [--config FILE]         # prints the .claude/settings.json to use (required + recommended)
+src/bin/chol check settings [--config FILE] [-a AGENT]  # .claude/settings.json (+ settings.local.json): required present, forbidden absent; Claude only (Vibe: chol verify -a vibe)
+src/bin/chol settings [--config FILE] [-a AGENT]        # Claude: prints the .claude/settings.json to use (required + recommended); Vibe: prints Chol's locks (query agent-settings), read only
 src/bin/chol init                             # writes a starter chol.toml in the current folder (init_config.py, share/init.toml), never replaces a file
 src/bin/chol setup                            # sbx host settings, once per machine (restarts the sbx daemon), host only
 src/bin/chol create [--config FILE]  # kit, sandbox, token, git, memory, rules, tools, verify; host only

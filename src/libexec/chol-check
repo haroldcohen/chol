@@ -3,7 +3,7 @@
 #   chol check network config FILE.toml [FILE.toml ...]   sandbox config files
 #   chol check network register FILE.toml [FILE.toml ...] register files
 #   chol check network rules RULES_FILE                   a rules file (query network-rules)
-#   chol check settings [--config FILE]                   the project's Claude settings
+#   chol check settings [--config FILE] [-a AGENT]        the project's Claude settings
 # Exit code: 0 no problem, 1 problems found, 2 usage error.
 set -euo pipefail
 
@@ -32,9 +32,12 @@ case "$kind" in
     # current folder): the config's required settings present, forbidden ones absent
     # shellcheck source=../lib/chol.sh
     source "${CHOL_ROOT}/lib/chol.sh"
-    CHOL_USAGE="chol check settings [--config FILE]"
+    CHOL_USAGE="chol check settings [--config FILE] [-a AGENT]"
     chol_parse_config_args "$@"
     chol_load_config
+    # Vibe's settings are written into the sandbox by the kit, not read from the project
+    [[ "$CHOL_AGENT" == claude ]] \
+      || chol_die "no project settings to check for ${CHOL_AGENT}: chol verify -a ${CHOL_AGENT} checks them in the sandbox"
     chol_check_settings
     ;;
   -h | --help | help) usage ;;
