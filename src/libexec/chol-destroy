@@ -1,52 +1,90 @@
 #!/usr/bin/env bash
-# chol destroy [--config FILE] [-a AGENT]: back up the agent's memory and history from the
-# sandbox (~/.claude, ~/.vibe), then remove the sandbox. chol create restores the latest
-# backup into the next one.
+# chol destroy [--config FILE]: remove every sandbox of the project, after one
+# confirmation: the enabled agents' sandboxes and those whose agent is not enabled any
+# more. Each agent's memory and history (~/.claude, ~/.vibe) is backed up first; chol
+# create restores the latest backup into the next sandbox of that agent.
 #
-# Host safety: the backup is packed INSIDE the sandbox and copied out as a single
+# Host safety: each backup is packed INSIDE its sandbox and copied out as a single
 # tarball. The host never extracts it; only a sandbox does. Credentials, the
-# shared skills store and what Chol writes itself (Vibe's notes) are excluded. Backups live outside the project (never
-# committed), in the same folder as the kits' (sbx-rm.sh), so either can restore it.
+# shared skills store and what Chol writes itself (Vibe's notes) are excluded. Backups live
+# outside the project (never committed). A sandbox whose backup fails is not removed, and
+# the sandboxes after it are left alone.
 set -euo pipefail
 
-CHOL_USAGE="chol destroy [--config FILE] [-a AGENT]"
+CHOL_USAGE="chol destroy [--config FILE]"
 # shellcheck source=../lib/chol.sh
 source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 
 chol_parse_config_args "$@"
+chol_refuse_agent_arg destroy
 chol_load_config
 chol_require_sbx
-case "$CHOL_AGENT" in
-  claude) HOME_DIR=".claude"
-          EXCLUDES=(--exclude=.claude/.credentials.json --exclude=.claude/skills) ;;
-  vibe)   HOME_DIR=".vibe"
-          EXCLUDES=(--exclude=.vibe/.env --exclude=.vibe/AGENTS.md --exclude=.vibe/managed_config_cache.json
-                    --exclude=.vibe/lost+found --exclude=.vibe/.sbx-volume-initialized) ;;
-  *)      chol_die "unsupported agent '${CHOL_AGENT}': claude or vibe." ;;
-esac
+chol_project_sandboxes
 
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
 TMP_IN_SANDBOX="/tmp/chol-memory.tgz"
 
-chol_sandbox_exists || chol_die "sandbox '${CHOL_SANDBOX}' does not exist."
+# "agent|sandbox" of every sandbox of the project: the enabled agents' first, then the
+# others (<project>-<agent>, or the old-name <project>, which runs Claude)
+TARGETS=()
+for agent in ${CHOL_EXISTING[@]+"${CHOL_EXISTING[@]}"}; do
+  chol_select_agent "$agent"
+  TARGETS+=("${agent}|${CHOL_SANDBOX}")
+done
+for sandbox in ${CHOL_ORPHANS[@]+"${CHOL_ORPHANS[@]}"}; do
+  if [[ "$sandbox" == "$CHOL_PROJECT" ]]; then agent=claude; else agent="${sandbox#"${CHOL_PROJECT}"-}"; fi
+  TARGETS+=("${agent}|${sandbox}")
+done
+if (( ${#TARGETS[@]} == 0 )); then
+  chol_blue "Nothing to destroy: project ${CHOL_PROJECT} has no sandbox."
+  exit 0
+fi
 
-echo "== Backing up ~/${HOME_DIR} from '${CHOL_SANDBOX}'"
-# The folder, output and excludes as arguments, never as code
-sbx exec "$CHOL_SANDBOX" -- sh -c '
-  dir="$1" out="$2"; shift 2
-  [ -d "$HOME/$dir" ] || { echo "no ~/$dir in the sandbox" >&2; exit 1; }
-  tar -czf "$out" "$@" -C "$HOME" "$dir"
-' sh "$HOME_DIR" "$TMP_IN_SANDBOX" "${EXCLUDES[@]}" || chol_die "backup failed inside the sandbox: nothing removed."
+chol_blue "${#TARGETS[@]} sandbox(es) to destroy (each agent's memory is backed up first):"
+for item in "${TARGETS[@]}"; do chol_blue "  ${item#*|} (${item%%|*})"; done
+chol_confirm "Destroy these sandboxes?" || { echo "Cancelled: nothing removed."; exit 3; }
 
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-backup="${BACKUP_DIR}/${CHOL_AGENT}-$(date +%Y%m%d-%H%M%S).tgz"
-sbx cp "${CHOL_SANDBOX}:${TMP_IN_SANDBOX}" "$backup" || chol_die "could not copy the backup out: nothing removed."
-[[ -s "$backup" ]] || { rm -f "$backup"; chol_die "backup is empty: nothing removed."; }
-chmod 600 "$backup"
-echo "   saved ${backup}"
+# --- One sandbox: back up the agent's home folder, then stop and remove it
+destroy_sandbox() {
+  local agent="$1" sandbox="$2" home_dir backup
+  local -a excludes
+  case "$agent" in
+    claude) home_dir=".claude"
+            excludes=(--exclude=.claude/.credentials.json --exclude=.claude/skills) ;;
+    vibe)   home_dir=".vibe"
+            excludes=(--exclude=.vibe/.env --exclude=.vibe/AGENTS.md --exclude=.vibe/managed_config_cache.json
+                      --exclude=.vibe/lost+found --exclude=.vibe/.sbx-volume-initialized) ;;
+    *)      chol_die "unsupported agent '${agent}' for ${sandbox}: claude or vibe. Nothing more removed." ;;
+  esac
 
-echo "== Stopping and removing sandbox '${CHOL_SANDBOX}'"
-sbx stop "$CHOL_SANDBOX" || chol_die "could not stop the sandbox: not removed (backup kept)."
-sbx rm "$CHOL_SANDBOX"
-chol_build_forget
+  echo "== Backing up ~/${home_dir} from '${sandbox}'"
+  # The folder, output and excludes as arguments, never as code
+  sbx exec "$sandbox" -- sh -c '
+    dir="$1" out="$2"; shift 2
+    [ -d "$HOME/$dir" ] || { echo "no ~/$dir in the sandbox" >&2; exit 1; }
+    tar -czf "$out" "$@" -C "$HOME" "$dir"
+  ' sh "$home_dir" "$TMP_IN_SANDBOX" "${excludes[@]}" || chol_die "backup of ${sandbox} failed inside the sandbox: ${sandbox} and the next ones not removed."
+
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  backup="${BACKUP_DIR}/${agent}-$(date +%Y%m%d-%H%M%S).tgz"
+  sbx cp "${sandbox}:${TMP_IN_SANDBOX}" "$backup" || chol_die "could not copy the backup of ${sandbox} out: ${sandbox} and the next ones not removed."
+  [[ -s "$backup" ]] || { rm -f "$backup"; chol_die "backup of ${sandbox} is empty: ${sandbox} and the next ones not removed."; }
+  chmod 600 "$backup"
+  echo "   saved ${backup}"
+
+  echo "== Stopping and removing sandbox '${sandbox}'"
+  sbx stop "$sandbox" || chol_die "could not stop ${sandbox}: not removed (backup kept), nor the next ones."
+  sbx rm "$sandbox"
+  CHOL_SANDBOX="$sandbox"
+  chol_build_forget
+}
+
+for item in "${TARGETS[@]}"; do
+  destroy_sandbox "${item%%|*}" "${item#*|}"
+done
+echo
+names=()
+for item in "${TARGETS[@]}"; do names+=("${item#*|}"); done
+chol_blue "Destroyed: ${names[*]}"
+chol_blue "chol create makes the enabled agents' sandboxes again, with their latest backups."
