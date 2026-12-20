@@ -5,7 +5,7 @@
 <h1 align="center">Chol</h1>
 
 <p align="center">
-  <b>Let Claude Code work on its own, without giving it your machine.</b><br>
+  <b>Let Claude Code or Mistral Vibe work on its own, without giving it your machine.</b><br>
   One file turns your project into a locked-down sandbox.
 </p>
 
@@ -26,7 +26,8 @@ Chol lets the agent go fast and keeps everything else out of reach.
 - 🔑 **No secrets inside.** Credentials stay on the host. The agent gets a GitHub token limited to your project's repository.
 - 🛡️ **Rules that can't be faked.** `gіthub.com` with a Cyrillic `і`? `2130706433` hiding `127.0.0.1`? Chol checks every rule for 25 spoofing tricks and refuses to start if one matches.
 - 📄 **Sandboxing as code.** Everything lives in `chol.toml`, versioned with your project. `chol plan` shows the changes, `chol apply` makes them, like Terraform.
-- 🔁 **Rebuild anytime.** `chol destroy` then `chol create` gives you a fresh sandbox, with Claude's memory restored.
+- 🔁 **Rebuild anytime.** `chol destroy` then `chol create` gives you a fresh sandbox, with the agent's memory restored.
+- 🤖 **Claude Code, Mistral Vibe, or both.** One config, one sandbox per agent: `chol run` for Claude, `chol run -a vibe` for Vibe.
 - 🚫 **The agent can't loosen its own leash.** It can read the config that confines it, never edit it.
 
 ## Get started in 2 minutes
@@ -93,6 +94,18 @@ chol run                                # opens Claude Code inside it
 
 That's it. Claude works in your project. Everything else is out of reach.
 
+**Mistral Vibe too?** Enable it next to Claude, then give every command `-a vibe`:
+
+```toml
+[project.agents]
+enabled = ["claude", "vibe"]   # the first is the default
+```
+
+```bash
+chol create -a vibe   # its own sandbox, asks for your Mistral API key
+chol run -a vibe
+```
+
 ## What you can add
 
 | Feature | What it does |
@@ -108,6 +121,8 @@ See [`src/config.example.toml`](src/config.example.toml) for every option.
 
 ## Everyday commands
 
+Each command works on the default agent's sandbox; add `-a vibe` for Vibe's.
+
 | Command | |
 |---|---|
 | `chol run` | Start working in the sandbox |
@@ -120,7 +135,7 @@ See [`src/config.example.toml`](src/config.example.toml) for every option.
 ## Learn more
 
 The **[guide](docs/guide.md)** covers everything in detail: project setup, GitHub
-tokens, dev-kits, skills, Claude settings, the spoofing checks, and more.
+tokens, agents, dev-kits, skills, Claude settings, the spoofing checks, and more.
 
 > **Beta.** Chol is young and moving fast. Expect rough edges, and feel free to open an issue.
 
