@@ -1,0 +1,102 @@
+# Chol's Mistral Vibe settings: the managed config a Vibe sandbox gets, written by the
+# kit to /etc/mistral-vibe/managed_config.toml (root-owned, outside the project).
+# Vibe 3.2.4+ reads it in every session and it wins over every other layer (the
+# project's and the user's config.toml, VIBE_* variables, CLI flags, agent profiles).
+#
+# Maintained by hand next to share/claude-settings.toml until one format covers every
+# agent: keep the two in step (protected files, denied commands, secrets).
+# render_config.py adds the config Chol runs under (chol.toml) to the write_file and edit
+# denylists. Checked against mistral-vibe 3.2.7's source (2026-12-20):
+# - a list here REPLACES the list below it: [tools.bash] denylist and denylist_standalone
+#   start with Vibe's own defaults, which they would otherwise drop;
+# - bash patterns match a whole command part or its prefix up to a space
+#   ("git remote add" denies "git remote add x", not "git remote added");
+# - file patterns are globs on the path.
+
+# The agent can't switch the session to auto-approve (--auto-approve, Shift+Tab, /config)
+enable_auto_approve = false
+default_approval_policy = "ask"
+enable_update_checks = false
+enable_telemetry = false
+# Nothing outside the project, for every tool (bash included)
+outside_workdir = "deny"
+
+# Pages fetched from the sandbox, through its network rules (not by Mistral's servers)
+[tools.web_fetch]
+source = "local"
+
+# Protected files: no agent edits them, in any sandbox. CLAUDE.md belongs to Claude.
+[tools.write_file]
+denylist = [
+  "**/.claude/**",
+  "**/.sbx/**",
+  "**/.vibe/**",
+  "**/.agents/**",
+  "**/.mcp.json",
+  "**/.git/hooks/**",
+  "**/.git/config",
+  "**/.envrc",
+  "**/.vscode/**",
+  "**/.idea/**",
+  "**/CLAUDE.md",
+]
+
+[tools.edit]
+denylist = [
+  "**/.claude/**",
+  "**/.sbx/**",
+  "**/.vibe/**",
+  "**/.agents/**",
+  "**/.mcp.json",
+  "**/.git/hooks/**",
+  "**/.git/config",
+  "**/.envrc",
+  "**/.vscode/**",
+  "**/.idea/**",
+  "**/CLAUDE.md",
+]
+
+# Secrets in the project (outside it, outside_workdir already denies)
+[tools.read_file]
+denylist = [
+  "**/.env",
+  "**/.env.*",
+  "**/secrets/**",
+  "**/*.pem",
+  "**/*.key",
+]
+
+[tools.grep]
+denylist = [
+  "**/.env",
+  "**/.env.*",
+  "**/secrets/**",
+  "**/*.pem",
+  "**/*.key",
+]
+
+[tools.bash]
+denylist = [
+  # Vibe's defaults (interactive programs that would hang the session)
+  "gdb", "pdb", "passwd",
+  "nano", "vim", "vi", "emacs",
+  "bash -i", "sh -i", "zsh -i", "fish -i", "dash -i",
+  "screen", "tmux",
+  # Remotes, credentials and force pushes
+  "git remote add", "git remote remove", "git remote rename", "git remote set-url",
+  "git push --force", "git push -f", "git push --force-with-lease",
+  "git credential", "git config --global",
+  "gh auth", "gh secret", "gh variable", "gh ssh-key", "gh gpg-key",
+  "gh repo delete", "gh repo edit",
+  "glab auth",
+  "npm token", "npm config get",
+  "docker login",
+  # Dumping the environment: printenv with or without a name
+  "printenv", "export -p",
+]
+# Commands denied when run alone, without arguments ("env FOO=1 make" and "set -e" still run).
+# Vibe's defaults first (interactive shells and interpreters), then the environment dumps.
+denylist_standalone = [
+  "python", "python3", "ipython", "bash", "sh", "nohup", "vi", "vim", "emacs", "nano", "su",
+  "env", "set",
+]

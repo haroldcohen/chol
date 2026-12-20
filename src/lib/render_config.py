@@ -175,6 +175,7 @@ DEV_KITS_REGISTER = SMART_REGISTERS / "dev_kits"
 AGENTS_REGISTER = Path(__file__).resolve().parent / "agents"
 AGENT_KEYS = ("description", "version", "min-version", "network")
 AGENT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+TOML_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 DEFAULT_AGENTS = ("claude",)
 VERSION_VARIABLE = "$VERSION"
 DEV_KIT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
@@ -2615,10 +2616,94 @@ def links_stage(tool: Tool) -> tuple[str, ...]:
     return (f"  FROM {stage_name(tool)} AS {stage_name(tool)}-links", f"  RUN {commands}")
 
 
-def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
-    """The kit's `build:` block copying image tools, or "" if there is none."""
+# --- Managed agent settings (Vibe): share/<agent>-settings.toml -> a root-owned file -----
+
+MANAGED_CONFIG_DIR = "/etc/mistral-vibe"
+MANAGED_CONFIG_FILE = f"{MANAGED_CONFIG_DIR}/managed_config.toml"
+MANAGED_CONFIG_NOTE = "Written by Chol: managed_config.toml holds the settings the agent can't change."
+# The tools whose denylist gets the config Chol runs under
+MANAGED_WRITE_TOOLS = ("write_file", "edit")
+
+
+def toml_value(value: Any) -> str:
+    """A TOML value: a string (JSON escapes are valid TOML), a boolean, an integer or a list of them."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    items = "".join(f"  {toml_value(item)},\n" for item in value)
+    return f"[\n{items}]" if items else "[]"
+
+
+def render_toml(table: Table, prefix: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """A table as TOML lines: its values, then each sub-table under its dotted header."""
+    values = tuple(f"{key} = {toml_value(value)}" for key, value in table.items() if not isinstance(value, Mapping))
+    header = (f"[{'.'.join(prefix)}]",) if prefix and values else ()
+    subs = (render_toml(value, (*prefix, key)) for key, value in table.items() if isinstance(value, Mapping))
+    tables = chain.from_iterable(sub if sub[:1] == ("",) else ("", *sub) for sub in subs if sub)
+    return (*header, *values, *tables)
+
+
+def managed_settings_problems(settings: Table, context: Context) -> Problems:
+    """The value types render_toml writes (keys: letters, digits, _ and -), and the denylists Chol adds to."""
+    def problems(table: Table, ctx: Context) -> Problems:
+        def value_problems(key: str, value: Any) -> Problems:
+            if not TOML_BARE_KEY.fullmatch(key):
+                return ctx.at(key).problem("key must be letters, digits, '_' or '-'")
+            if isinstance(value, Mapping):
+                return problems(value, ctx.at(key))
+            items = value if isinstance(value, list) else (value,)
+            if all(isinstance(item, (str, bool, int)) for item in items):
+                return ()
+            return ctx.at(key).problem("must be a string, a boolean, an integer or a list of them")
+
+        return flatten(value_problems(key, value) for key, value in table.items())
+
+    tools = settings.get("tools", {})
+    missing = flatten(
+        context.at(f"tools.{tool}.denylist").problem("required: a list (Chol adds the config's path to it)")
+        for tool in MANAGED_WRITE_TOOLS
+        if not isinstance(tools, Mapping)
+        or not isinstance(tools.get(tool), Mapping)
+        or not isinstance(tools[tool].get("denylist"), list)
+    )
+    return problems(settings, context) + missing
+
+
+def managed_config(settings: Table, config_project_path: str | None) -> str:
+    """The managed config: the settings, with the config Chol runs under denied to the write tools."""
+    header = "# Written by Chol from share/vibe-settings.toml: the settings the agent can't change\n"
+    if not config_project_path:
+        return header + "\n".join(render_toml(settings)) + "\n"
+    pattern = f"**/{config_project_path}"
+    tools = settings["tools"]
+    denied = {
+        tool: {**tools[tool], "denylist": list(unique((*tools[tool]["denylist"], pattern)))}
+        for tool in MANAGED_WRITE_TOOLS
+    }
+    return header + "\n".join(render_toml({**settings, "tools": {**tools, **denied}})) + "\n"
+
+
+def heredoc_copy(path: str, mode: str, text: str) -> tuple[str, ...]:
+    """A Dockerfile COPY of text to path, from a heredoc. No line of a managed config can read EOF:
+    every line starts with a key, a bracket or spaces (strings are quoted)."""
+    return (f"  COPY --chmod={mode} <<'EOF' {path}", *(f"  {line}" if line else "" for line in text.rstrip("\n").split("\n")), "  EOF")
+
+
+def managed_config_files(text: str) -> tuple[tuple[str, str, str], ...]:
+    """The files of a managed config, (path, mode, text): a note first, so that COPY makes
+    the folder 0755 (--chmod applies to the folders it creates), then the 0644 config."""
+    if not text:
+        return ()
+    return ((f"{MANAGED_CONFIG_DIR}/README.chol", "0755", MANAGED_CONFIG_NOTE), (MANAGED_CONFIG_FILE, "0644", text))
+
+
+def kit_build_block(images: Iterable[tuple[Tool, str]], files: Sequence[tuple[str, str, str]] = ()) -> str:
+    """The kit's `build:` block copying image tools and writing files ((path, mode, text)), or "" if none."""
     pinned = tuple(images)
-    if not pinned:
+    if not pinned and not files:
         return ""
     stages = (f"  FROM {tool.image}@{digest} AS {stage_name(tool)}" for tool, digest in pinned)
     link_stages = chain.from_iterable(links_stage(tool) for tool, _ in pinned)
@@ -2626,8 +2711,18 @@ def kit_build_block(images: Iterable[tuple[Tool, str]]) -> str:
         f"  COPY --from={stage_name(tool)} {step.source} {step.target}" for tool, _ in pinned for step in tool.copies
     )
     link_copies = (f"  COPY --from={stage_name(tool)}-links {LINKS_ROOT}/ /" for tool, _ in pinned if tool.links)
+    written = chain.from_iterable(heredoc_copy(*file) for file in files)
     return "\n".join(
-        ("build: |", "  # syntax=docker/dockerfile:1", *stages, *link_stages, "  FROM scratch", *copies, *link_copies)
+        (
+            "build: |",
+            "  # syntax=docker/dockerfile:1",
+            *stages,
+            *link_stages,
+            "  FROM scratch",
+            *copies,
+            *link_copies,
+            *written,
+        )
     )
 
 
@@ -2837,6 +2932,7 @@ class Project:
     dev_kit_mounts: tuple[str, ...] = ()
     agent: str = DEFAULT_AGENTS[0]
     agent_version: str = ""
+    agent_settings: str = ""
 
 
 def project_tools(loaded: Project) -> tuple[Tool, ...]:
@@ -2892,6 +2988,11 @@ def load_project(  # pylint: disable=too-many-locals,too-many-arguments,too-many
         + dev_kit_requirement_problems(dev_kits, resolved_tools(catalog, parsed.config.tools), parsed.config.dev_kits)
         + skill_requirement_problems(parsed.config.skills, parsed.config.dev_kits)
     )
+    selected = agent or (parsed.config.agents[0] if parsed.config.agents else DEFAULT_AGENTS[0])
+    settings_file = AGENT_SETTINGS.get(selected)
+    settings = read_toml(settings_file) if settings_file else {}
+    settings_problems = managed_settings_problems(settings, Context(str(settings_file), "")) if settings_file else ()
+    problems = problems + settings_problems
     if problems:
         return None, problems
     return (
@@ -2905,8 +3006,9 @@ def load_project(  # pylint: disable=too-many-locals,too-many-arguments,too-many
             dev_kit_env(project, parts),
             dev_kit_context(project, parts),
             dev_kit_mounts(parts),
-            agent or parsed.config.agents[0],
-            agent_version(agents, parsed.config.agent_versions, agent or parsed.config.agents[0]),
+            selected,
+            agent_version(agents, parsed.config.agent_versions, selected),
+            managed_config(settings, config_project_path) if settings_file else "",
         ),
         (),
     )
@@ -2918,6 +3020,8 @@ LIB = Path(__file__).resolve().parent
 DEFAULT_BASE = LIB / "policy.base.toml"
 DEFAULT_TOOLS = LIB / "tools.toml"
 DEFAULT_CLAUDE_POLICY = LIB.parent / "share" / "claude-settings.toml"
+# The managed settings of an agent Chol installs itself (written by the kit, root-owned)
+AGENT_SETTINGS: Mapping[str, Path] = {"vibe": LIB.parent / "share" / "vibe-settings.toml"}
 
 
 def tool_entry(tool: Tool) -> str:
@@ -3020,6 +3124,7 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
         *chain.from_iterable(map(skill_build_entries, loaded.config.skills)),
         f"agents: {loaded.agent}",
         *((f"agent version: {loaded.agent_version}",) if loaded.agent_version else ()),
+        *((f"agent settings: {short_digest(loaded.agent_settings)}",) if loaded.agent_settings else ()),
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
         *((f"git identity: {project.git_name or ''} <{project.git_email or ''}>",) if github else ()),
         *(f"env: {entry}" for entry in loaded.dev_kit_env),
@@ -3061,6 +3166,7 @@ JSON_QUERIES: Mapping[str, Callable[[Project], str]] = {
     ),
     "claude-required": lambda loaded: render_claude_settings(loaded.claude_policy.required, loaded.config.claude),
     "claude-forbidden": lambda loaded: json.dumps(loaded.claude_policy.forbidden, indent=2) + "\n",
+    "agent-settings": lambda loaded: loaded.agent_settings,
 }
 QUERY_KEYS = (*QUERIES, *JSON_QUERIES)
 
@@ -3121,7 +3227,8 @@ def write_kit(config: Path, output: Path, config_project_path: str | None = None
     tools = project_tools(loaded)
     images = tuple((tool, resolve_digest(tool.image)) for tool in tools if tool.image)
     lifecycle = kit_lifecycle_block(loaded.dev_kit_mounts, read_text(KIT_MOUNTS_SCRIPT))
-    kit = replace_marker(replace_marker(template_kit, KIT_BUILD_MARKER, kit_build_block(images)), KIT_LIFECYCLE_MARKER, lifecycle)
+    build = kit_build_block(images, managed_config_files(loaded.agent_settings))
+    kit = replace_marker(replace_marker(template_kit, KIT_BUILD_MARKER, build), KIT_LIFECYCLE_MARKER, lifecycle)
     (output / f"{loaded.name}.yaml").write_text(kit, encoding="utf-8")
     context = replace_marker(template_context, KIT_DEV_KITS_MARKER, "\n".join(loaded.dev_kit_context))
     (output / f"{loaded.name}-context.md").write_text(context, encoding="utf-8")
