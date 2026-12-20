@@ -66,26 +66,42 @@ chol_load_config() {
   esac
 
   local entries entry
-  local -a enabled=()
+  CHOL_ENABLED=()
   mapfile -d '' -t entries < <(chol_query project) || true
   CHOL_PROJECT=""
   for entry in ${entries[@]+"${entries[@]}"}; do
     [[ "$entry" == name=* ]] && CHOL_PROJECT="${entry#name=}"
-    [[ "$entry" == enabled=* ]] && enabled+=("${entry#enabled=}")
+    [[ "$entry" == enabled=* ]] && CHOL_ENABLED+=("${entry#enabled=}")
   done
   # Checked again here: used as the sandbox name in sbx commands.
   [[ "$CHOL_PROJECT" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || chol_die "cannot read a valid project name from ${CHOL_CONFIG}."
-  (( ${#enabled[@]} )) || chol_die "cannot read the enabled agents from ${CHOL_CONFIG}."
+  (( ${#CHOL_ENABLED[@]} )) || chol_die "cannot read the enabled agents from ${CHOL_CONFIG}."
 
   # The agent: -a NAME, or the first of [project.agents] enabled. One sandbox per agent.
-  CHOL_AGENT="${CHOL_AGENT_ARG:-${enabled[0]}}"
-  [[ "$CHOL_AGENT" =~ ^[a-z0-9][a-z0-9-]*$ ]] || chol_die "invalid agent name: '${CHOL_AGENT}'."
-  local found=0
-  for entry in "${enabled[@]}"; do [[ "$entry" == "$CHOL_AGENT" ]] && found=1; done
+  chol_select_agent "${CHOL_AGENT_ARG:-${CHOL_ENABLED[0]}}"
+}
+
+# Work on one enabled agent's sandbox: sets CHOL_AGENT and CHOL_SANDBOX (<project>-<agent>,
+# or the old name, see chol_legacy_sandbox). Every later query is for that agent.
+chol_select_agent() {
+  local entry found=0
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || chol_die "invalid agent name: '$1'."
+  for entry in "${CHOL_ENABLED[@]}"; do [[ "$entry" == "$1" ]] && found=1; done
   [[ "$found" == 1 ]] \
-    || chol_die "agent '${CHOL_AGENT}' is not enabled in ${CHOL_CONFIG} ([project.agents] enabled: ${enabled[*]})."
+    || chol_die "agent '$1' is not enabled in ${CHOL_CONFIG} ([project.agents] enabled: ${CHOL_ENABLED[*]})."
+  CHOL_AGENT="$1"
   CHOL_SANDBOX="${CHOL_PROJECT}-${CHOL_AGENT}"
   chol_legacy_sandbox
+}
+
+# The command that attaches to an agent's sandbox: -a only for an agent other than the default
+chol_run_command() {
+  if [[ "$1" == "${CHOL_ENABLED[0]}" ]]; then echo "chol run"; else echo "chol run -a $1"; fi
+}
+
+# Blue text on a terminal (stdout), plain otherwise
+chol_blue() {
+  if [[ -t 1 ]]; then printf '\033[1;34m%s\033[0m\n' "$*"; else printf '%s\n' "$*"; fi
 }
 
 # Is there a sandbox with this exact name? (sbx ls, first column)
@@ -102,6 +118,8 @@ chol_legacy_sandbox() {
   chol_sbx_has "$CHOL_SANDBOX" && return 0
   chol_sbx_has "$CHOL_PROJECT" || return 0
   CHOL_SANDBOX="$CHOL_PROJECT"
+  [[ -z "${CHOL_LEGACY_NOTED:-}" ]] || return 0
+  CHOL_LEGACY_NOTED=1
   echo "NOTE: sandbox '${CHOL_PROJECT}' has the old name: recreate it (chol destroy, then chol create) to name it '${CHOL_PROJECT}-claude'." >&2
 }
 
