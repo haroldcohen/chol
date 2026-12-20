@@ -19,9 +19,15 @@ chol_require_sbx
 
 SANDBOX="$CHOL_SANDBOX"
 PROJECT_DIR="$(chol_project_root)"
-# The agent the sandbox runs: -a AGENT, or the first of [project.agents] enabled (only claude for now).
+# The agent the sandbox runs: -a AGENT, or the first of [project.agents] enabled.
 AGENT="$CHOL_AGENT"
-[[ "$AGENT" == "claude" ]] || chol_die "unsupported agent '${AGENT}': only claude for now."
+case "$AGENT" in
+  claude | vibe) ;;
+  *) chol_die "unsupported agent '${AGENT}': claude or vibe." ;;
+esac
+# What sbx create starts (an sbx agent or image), and the sbx secret the agent needs
+chol_project_value agent_sbx AGENT_SBX
+chol_project_value agent_secret AGENT_SECRET
 chol_project_value vcs_provider VCS_PROVIDER
 chol_project_value repo_url REPO_URL
 chol_project_value repo_slug REPO_SLUG
@@ -58,9 +64,12 @@ if chol_sandbox_exists; then
   chol_die "sandbox '${SANDBOX}' already exists. Attach with 'chol run', or 'chol destroy' to recreate it."
 fi
 
-[[ -f "${PROJECT_DIR}/.claude/settings.json" ]] \
-  || chol_die "no .claude/settings.json in ${PROJECT_DIR}: create it with 'chol settings > .claude/settings.json'."
-chol_check_settings || chol_die "fix .claude/settings.json first ('chol settings' prints the settings to use)."
+# Claude reads its settings from the project; Vibe's are the kit's managed config
+if [[ "$AGENT" == "claude" ]]; then
+  [[ -f "${PROJECT_DIR}/.claude/settings.json" ]] \
+    || chol_die "no .claude/settings.json in ${PROJECT_DIR}: create it with 'chol settings > .claude/settings.json'."
+  chol_check_settings || chol_die "fix .claude/settings.json first ('chol settings' prints the settings to use)."
+fi
 rules="$(chol_network_rules_file)"
 trap 'rm -f "$rules"' EXIT
 chol_smart_warnings
@@ -131,7 +140,14 @@ trap cleanup EXIT
 # --- 1. Create the sandbox (no attach) ------------------------------------
 echo "== Creating sandbox '${SANDBOX}' (${AGENT})"
 CREATED=1
-sbx create --name "$SANDBOX" "$AGENT" "$PROJECT_DIR" --kit "$KIT_DIR" ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}
+sbx create --name "$SANDBOX" "$AGENT_SBX" "$PROJECT_DIR" --kit "$KIT_DIR" ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}
+
+if [[ -n "$AGENT_SECRET" ]]; then
+  # --- 1b. The agent's API key, scoped to this sandbox (injected by the sbx proxy) ---
+  echo "== ${AGENT_SECRET} API key"
+  echo "Paste the ${AGENT_SECRET} API key for ${SANDBOX} (input is hidden):"
+  sbx secret set "$AGENT_SECRET" --sandbox "$SANDBOX"
+fi
 
 if [[ "$VCS_PROVIDER" == "github" ]]; then
   # --- 2. GitHub token, scoped to this sandbox only ------------------------
@@ -150,14 +166,14 @@ else
   echo "== No version control (provider \"none\"): no token, no git config"
 fi
 
-# --- 4. Restore Claude's memory from the latest backup (if any) ------------
+# --- 4. Restore the agent's memory (~/.claude, ~/.vibe) from the latest backup (if any)
 # Extracted inside the sandbox only; the host never unpacks it.
 latest="$(ls -1 "$BACKUP_DIR"/"${AGENT}"-*.tgz 2>/dev/null | sort | tail -n 1 || true)"
 if [[ -n "$latest" ]]; then
   echo "== Restoring memory from ${latest}"
-  sbx cp "$latest" "${SANDBOX}:/tmp/claude-memory.tgz"
+  sbx cp "$latest" "${SANDBOX}:/tmp/chol-memory.tgz"
   sbx exec "$SANDBOX" -- sh -c \
-    'tar -xzf /tmp/claude-memory.tgz -C "$HOME" --no-same-owner && rm -f /tmp/claude-memory.tgz'
+    'tar -xzf /tmp/chol-memory.tgz -C "$HOME" --no-same-owner && rm -f /tmp/chol-memory.tgz'
 else
   echo "== No memory backup to restore"
 fi

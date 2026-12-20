@@ -59,8 +59,10 @@ git fetch rules for their GitHub repositories; they are part of the build record
 (read in bash with `mapfile -d ''`; never evaluated):
 
     project              name=, agent= (--agent, else the first), agent_version=, agent_command= (what
-                         chol run starts, "" = sbx run), enabled= (one per agent), vcs_provider=,
-                         repo_url=, repo_slug=, git_name=, git_email=
+                         chol run starts, "" = sbx run), agent_sbx= (what sbx create starts),
+                         agent_secret= (the sbx secret chol create asks for, "" = none),
+                         enabled= (one per agent), vcs_provider=, repo_url=, repo_slug=, git_name=,
+                         git_email=
     allow-hosts          hosts and IP ranges to allow
     deny-hosts           hosts and IP ranges to deny
     http-rules           decision|host|METHOD|path (empty path = all paths)
@@ -174,7 +176,9 @@ KIT_LIFECYCLE_MARKER = "# @KIT:LIFECYCLE@"
 DEV_KITS_REGISTER = SMART_REGISTERS / "dev_kits"
 # Agents: what each agent needs beyond what its sbx kit already allows (one file per agent).
 AGENTS_REGISTER = Path(__file__).resolve().parent / "agents"
-AGENT_KEYS = ("description", "version", "min-version", "network")
+AGENT_KEYS = ("description", "sbx-agent", "secret", "version", "min-version", "network")
+# What sbx create starts: an sbx agent name or an image reference
+SBX_AGENT = re.compile(r"[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?")
 AGENT_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 TOML_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 DEFAULT_AGENTS = ("claude",)
@@ -383,6 +387,8 @@ class Agent:
     network: NetworkPolicy
     version: str = ""
     min_version: str = ""
+    sbx_agent: str = ""
+    secret: str = ""
 
 
 @dataclass(frozen=True)
@@ -2057,6 +2063,7 @@ def parse_agent_file(source: str, name: str, document: Table) -> tuple[tuple[Age
     entry_ctx = context.at(name)
     description = table.get("description")
     version, min_version = table.get("version", ""), table.get("min-version", "")
+    sbx_agent, secret = table.get("sbx-agent", name), table.get("secret", "")
     network_table, network_table_problems = child_table(table, "network", entry_ctx)
     network = parse_http_decision(network_table, "allow", entry_ctx.at("network"))
     problems = (
@@ -2068,10 +2075,14 @@ def parse_agent_file(source: str, name: str, document: Table) -> tuple[tuple[Age
         + network_table_problems
         + network.problems
         + register_version_problems(version, min_version, entry_ctx)
+        + (entry_ctx.at("sbx-agent").problem("must be an sbx agent name or an image reference")
+           if not (isinstance(sbx_agent, str) and SBX_AGENT.fullmatch(sbx_agent)) else ())
+        + (entry_ctx.at("secret").problem("must be an sbx secret name: lowercase letters, digits and '-'")
+           if not (isinstance(secret, str) and (secret == "" or TOOL_NAME.fullmatch(secret))) else ())
     )
     if problems:
         return (), problems
-    return (Agent(name, description, network.config.network, version, min_version),), ()
+    return (Agent(name, description, network.config.network, version, min_version, sbx_agent, secret),), ()
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -3024,6 +3035,8 @@ class Project:
     agent: str = DEFAULT_AGENTS[0]
     agent_version: str = ""
     agent_settings: str = ""
+    sbx_agent: str = ""
+    agent_secret: str = ""
 
 
 def project_tools(loaded: Project) -> tuple[Tool, ...]:
@@ -3100,6 +3113,8 @@ def load_project(  # pylint: disable=too-many-locals,too-many-arguments,too-many
             selected,
             agent_version(agents, parsed.config.agent_versions, selected),
             managed_config(settings, config_project_path) if settings_file else "",
+            next((entry.sbx_agent for entry in agents if entry.name == selected), selected),
+            next((entry.secret for entry in agents if entry.name == selected), ""),
         ),
         (),
     )
@@ -3133,7 +3148,13 @@ def network_rule_entries(policy: NetworkPolicy) -> tuple[str, ...]:
 
 
 def project_entries(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    project: ProjectSettings, name: str, agents: tuple[str, ...] = (), agent: str = "", version: str = ""
+    project: ProjectSettings,
+    name: str,
+    agents: tuple[str, ...] = (),
+    agent: str = "",
+    version: str = "",
+    sbx_agent: str = "",
+    secret: str = "",
 ) -> tuple[str, ...]:
     """The "key=value" entries of the project settings (all present once missing_project_settings passed)."""
     repository = project.repository or Repository("", "")
@@ -3143,6 +3164,8 @@ def project_entries(  # pylint: disable=too-many-arguments,too-many-positional-a
         f"agent={agent or (agents[0] if agents else DEFAULT_AGENTS[0])}",
         f"agent_version={version}",
         f"agent_command={VIBE_BIN if agent == 'vibe' else ''}",
+        f"agent_sbx={sbx_agent or agent or (agents[0] if agents else DEFAULT_AGENTS[0])}",
+        f"agent_secret={secret}",
         *(f"enabled={enabled}" for enabled in agents or DEFAULT_AGENTS),
         f"vcs_provider={project.vcs_provider or 'none'}",
         f"repo_url={repository.url}",
@@ -3216,6 +3239,7 @@ def build_entries(loaded: Project, kit_templates: Iterable[str]) -> tuple[str, .
         *chain.from_iterable(map(skill_build_entries, loaded.config.skills)),
         f"agents: {loaded.agent}",
         *((f"agent version: {loaded.agent_version}",) if loaded.agent_version else ()),
+        *((f"agent image: {loaded.sbx_agent}",) if loaded.sbx_agent != loaded.agent else ()),
         *((f"agent settings: {short_digest(loaded.agent_settings)}",) if loaded.agent_settings else ()),
         *((f"agent hooks: {short_digest(VIBE_INSTALL_SCRIPT + VIBE_SETUP_SCRIPT)}",) if loaded.agent == "vibe" else ()),
         f"vcs: {project.vcs_provider or 'none'}{' ' + repository if repository else ''}",
@@ -3234,7 +3258,13 @@ def kit_templates() -> tuple[str, ...]:
 
 QUERIES: Mapping[str, Callable[[Project], tuple[str, ...]]] = {
     "project": lambda loaded: project_entries(
-        loaded.config.project, loaded.name, loaded.config.agents, loaded.agent, loaded.agent_version
+        loaded.config.project,
+        loaded.name,
+        loaded.config.agents,
+        loaded.agent,
+        loaded.agent_version,
+        loaded.sbx_agent,
+        loaded.agent_secret,
     ),
     "allow-hosts": lambda loaded: tuple(chain(loaded.config.network.allow_hosts, loaded.config.network.allow_networks)),
     "deny-hosts": lambda loaded: tuple(chain(loaded.config.network.deny_hosts, loaded.config.network.deny_networks)),

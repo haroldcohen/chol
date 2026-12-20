@@ -10,8 +10,13 @@
 #             could rename a managed-config key and silently drop a lock.
 # min-version the oldest version a config may ask for ([project.agents.vibe] version):
 #             3.2.4 is the first to read /etc/mistral-vibe/managed_config.toml.
+# sbx-agent   what `sbx create` starts (default: the agent's name): the sbx vibe image.
+# secret      the sbx secret chol create asks for, scoped to the sandbox: the Mistral API
+#             key, injected by the sbx proxy (never inside the sandbox).
 
 [vibe]
 description = "Mistral Vibe"
 version = "3.2.7"
 min-version = "3.2.4"
+sbx-agent = "docker.io/sbx/vibe:latest"
+secret = "mistral"

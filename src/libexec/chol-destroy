@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# chol destroy [--config FILE] [-a AGENT]: back up Claude's memory and history from the sandbox,
-# then remove the sandbox. chol create restores the latest backup into the next one.
+# chol destroy [--config FILE] [-a AGENT]: back up the agent's memory and history from the
+# sandbox (~/.claude, ~/.vibe), then remove the sandbox. chol create restores the latest
+# backup into the next one.
 #
 # Host safety: the backup is packed INSIDE the sandbox and copied out as a single
-# tarball. The host never extracts it; only a sandbox does. Credentials and the
-# shared skills store are excluded. Backups live outside the project (never
+# tarball. The host never extracts it; only a sandbox does. Credentials, the
+# shared skills store and what Chol writes itself (Vibe's notes) are excluded. Backups live outside the project (never
 # committed), in the same folder as the kits' (sbx-rm.sh), so either can restore it.
 set -euo pipefail
 
@@ -15,21 +16,27 @@ source "${CHOL_ROOT:?run through chol}/lib/chol.sh"
 chol_parse_config_args "$@"
 chol_load_config
 chol_require_sbx
-[[ "$CHOL_AGENT" == "claude" ]] || chol_die "unsupported agent '${CHOL_AGENT}': only claude for now."
+case "$CHOL_AGENT" in
+  claude) HOME_DIR=".claude"
+          EXCLUDES=(--exclude=.claude/.credentials.json --exclude=.claude/skills) ;;
+  vibe)   HOME_DIR=".vibe"
+          EXCLUDES=(--exclude=.vibe/.env --exclude=.vibe/AGENTS.md --exclude=.vibe/managed_config_cache.json
+                    --exclude=.vibe/lost+found --exclude=.vibe/.sbx-volume-initialized) ;;
+  *)      chol_die "unsupported agent '${CHOL_AGENT}': claude or vibe." ;;
+esac
 
 BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/sbx-memory/${CHOL_PROJECT}"
-TMP_IN_SANDBOX="/tmp/claude-memory.tgz"
+TMP_IN_SANDBOX="/tmp/chol-memory.tgz"
 
 chol_sandbox_exists || chol_die "sandbox '${CHOL_SANDBOX}' does not exist."
 
-echo "== Backing up ~/.claude from '${CHOL_SANDBOX}'"
-sbx exec "$CHOL_SANDBOX" -- sh -c "
-  [ -d \"\$HOME/.claude\" ] || { echo 'no ~/.claude in the sandbox' >&2; exit 1; }
-  tar -czf '${TMP_IN_SANDBOX}' \
-    --exclude='.claude/.credentials.json' \
-    --exclude='.claude/skills' \
-    -C \"\$HOME\" .claude
-" || chol_die "backup failed inside the sandbox: nothing removed."
+echo "== Backing up ~/${HOME_DIR} from '${CHOL_SANDBOX}'"
+# The folder, output and excludes as arguments, never as code
+sbx exec "$CHOL_SANDBOX" -- sh -c '
+  dir="$1" out="$2"; shift 2
+  [ -d "$HOME/$dir" ] || { echo "no ~/$dir in the sandbox" >&2; exit 1; }
+  tar -czf "$out" "$@" -C "$HOME" "$dir"
+' sh "$HOME_DIR" "$TMP_IN_SANDBOX" "${EXCLUDES[@]}" || chol_die "backup failed inside the sandbox: nothing removed."
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
