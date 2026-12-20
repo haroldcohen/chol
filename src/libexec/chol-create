@@ -111,7 +111,7 @@ chol_build_forget   # recorded again once the new sandbox is ready
 rm -rf "$KIT_DIR"
 mkdir -p "$KIT_DIR"
 chmod 700 "$KIT_DIR"
-python3 -I "${CHOL_LIB}/render_config.py" kit "$CHOL_CONFIG" "$KIT_DIR" \
+python3 -I "${CHOL_LIB}/render_config.py" kit --agent "$AGENT" "$CHOL_CONFIG" "$KIT_DIR" \
   ${CHOL_CONFIG_IN_PROJECT:+"$CHOL_CONFIG_IN_PROJECT"} || chol_die "cannot generate the kit."
 
 # --- Remove the sandbox (and its scoped secret) if anything below fails ------------

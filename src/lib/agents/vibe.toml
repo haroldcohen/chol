@@ -1,0 +1,17 @@
+# Register of agents: "vibe" (Mistral Vibe).
+# A config enables it with [project.agents] enabled = ["vibe"] (or with "claude": one
+# sandbox per agent, chol <command> -a vibe).
+# The sbx vibe kit already allows api.mistral.ai, console.mistral.ai and chat.mistral.ai,
+# so Vibe needs no rule of its own here.
+#
+# Chol installs Vibe itself (the sbx image's copy is too old for the managed config):
+# version     the tested version, the default; bumped by Chol releases once tested with
+#             Chol's managed config (share/vibe-settings.toml). Never "latest": a new Vibe
+#             could rename a managed-config key and silently drop a lock.
+# min-version the oldest version a config may ask for ([project.agents.vibe] version):
+#             3.2.4 is the first to read /etc/mistral-vibe/managed_config.toml.
+
+[vibe]
+description = "Mistral Vibe"
+version = "3.2.7"
+min-version = "3.2.4"

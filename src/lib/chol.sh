@@ -53,6 +53,7 @@ chol_require_config_in_project() {
 
 chol_load_config() {
   chol_require_python
+  CHOL_AGENT=""   # set below: the first query reads the enabled agents
   local root config dir
   root="$(chol_project_root)"
   config="${CHOL_CONFIG_ARG:-${root}/${CHOL_CONFIG_NAME}}"
@@ -104,9 +105,10 @@ chol_legacy_sandbox() {
   echo "NOTE: sandbox '${CHOL_PROJECT}' has the old name: recreate it (chol destroy, then chol create) to name it '${CHOL_PROJECT}-claude'." >&2
 }
 
-# Print one value list of the merged, checked config (NUL-terminated entries).
+# Print one value list of the merged, checked config (NUL-terminated entries), for the
+# sandbox's agent (CHOL_AGENT, once chol_load_config set it): only its rules are added.
 chol_query() {
-  python3 -I "${CHOL_LIB}/render_config.py" query "$1" "$CHOL_CONFIG" \
+  python3 -I "${CHOL_LIB}/render_config.py" query ${CHOL_AGENT:+--agent "$CHOL_AGENT"} "$1" "$CHOL_CONFIG" \
     ${CHOL_CONFIG_IN_PROJECT:+"$CHOL_CONFIG_IN_PROJECT"}
 }
 
