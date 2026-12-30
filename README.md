@@ -5,32 +5,36 @@
 <h1 align="center">Chol</h1>
 
 <p align="center">
-  <b>Let Claude Code or Mistral Vibe work on its own, without giving it your machine.</b><br>
-  One file turns your project into a locked-down sandbox.
+  <b>Think outside the box.</b><br>
+  <b>Code inside it.</b>
+</p>
+
+<p align="center">
+  Locked-down sandboxes for Claude Code and Mistral Vibe, defined in a single file.
 </p>
 
 ---
 
-*Chol* (חול) is Hebrew for **sand**, as in sandbox. It is also the name of the
-**phoenix** in Jewish tradition. Fitting: Chol puts your agent in a microVM sandbox (Docker Sandbox), and
-when you rebuild it, it comes back from its ashes with its memory intact.
+*Chol* (חול) is Hebrew for **sand**, as in sandbox. It is also a name for the
+**phoenix** in Jewish tradition, which suits a sandbox you can destroy and rebuild
+without losing the agent's memory.
 
 ## Why Chol
 
-Letting an AI agent run commands without supervision is great, until it reads
-your SSH keys, pushes to the wrong repo or sends your code somewhere it shouldn't.
-Chol lets the agent go fast and keeps everything else out of reach.
+An unsupervised agent can read your SSH keys, push to the wrong repo or leak your
+code. Chol confines it to one project and the network access you allow, using
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/).
 
-- 🔒 **Your machine stays yours.** The agent runs in a microVM with its own kernel. It sees one folder, your project, and nothing else.
-- 🌐 **Closed network by default.** Nothing goes out unless your config allows it. Tunnels, webhook catchers and cloud metadata are blocked in one line.
-- 🔑 **No secrets inside.** Credentials stay on the host. The agent gets a GitHub token limited to your project's repository.
-- 🛡️ **Rules that can't be faked.** `gіthub.com` with a Cyrillic `і`? `2130706433` hiding `127.0.0.1`? Chol checks every rule for 25 spoofing tricks and refuses to start if one matches.
-- 📄 **Sandboxing as code.** Everything lives in `chol.toml`, versioned with your project. `chol plan` shows the changes, `chol apply` makes them, like Terraform.
-- 🔁 **Rebuild anytime.** `chol destroy` then `chol create` gives you a fresh sandbox, with the agent's memory restored.
-- 🤖 **Claude Code, Mistral Vibe, or both.** One config, one sandbox per agent, all created at once: `chol run` for Claude, `chol run -a vibe` for Vibe.
-- 🚫 **The agent can't loosen its own leash.** It can read the config that confines it, never edit it.
+- 🔒 **Isolated from the host.** The agent runs in a microVM with its own kernel. Your project is the only host folder mounted.
+- 🌐 **Default-deny network.** Only the hosts in your config are reachable. Known exfiltration routes (tunnels, webhook catchers, paste sites) can each be denied in one line.
+- 🔑 **Credentials stay on the host.** API keys and GitHub tokens are never stored in the sandbox. Use a token scoped to the project's repository.
+- 🛡️ **Spoof-proof rules.** Chol runs 25 checks on every network rule, catching homoglyphs, obfuscated IPs, path traversal and more.
+- 📄 **Sandboxing as code.** `chol.toml` is versioned with your project. Preview network changes with `chol plan` and apply them with `chol apply`, as you would with Terraform.
+- 🔁 **Disposable.** `chol destroy` backs up the agent's memory, and `chol create` restores it in a new sandbox.
+- 🤖 **Claude Code and Mistral Vibe.** Use either or both from the same config. Each agent gets its own sandbox.
+- 🚫 **Protected config.** Claude Code and Vibe are denied edits to `chol.toml` and their own settings. See the [current limits](docs/guide.md#agents-claude-code-and-mistral-vibe).
 
-## Get started in 2 minutes
+## Get started
 
 **1. Install Chol** (once per machine)
 
@@ -40,18 +44,19 @@ cd chol && ./install.sh
 chol setup
 ```
 
-You need Docker Sandboxes (`sbx`, signed in), Docker with `buildx`, bash 4+ and Python 3.11+.
+Requirements: Docker Sandboxes (`sbx`, signed in), Docker with `buildx`, bash 4+ and Python 3.11+.
 
-**2. Describe your sandbox** in `chol.toml`, at the root of your project:
+**2. Configure the sandbox**, from the root of your project:
 
 ```bash
 chol init
 ```
 
-It writes a starter config: the project's name and GitHub repository, every risky
-network group blocked, and the other options ready to uncomment. It never
-overwrites an existing file. For every option, see
-[`src/config.example.toml`](src/config.example.toml). A small config looks like this:
+This creates a `chol.toml` with your project's name and GitHub repository, and every
+network group denied. It never overwrites an existing file. All options are documented
+in [`src/config.example.toml`](src/config.example.toml).
+
+A typical config:
 
 ```toml
 [project]
@@ -65,7 +70,7 @@ url = "git@github.com:me/my-app.git"
 name = "Your name (Claude Sandbox)"
 email = "youremail@anthropic.com"
 
-[smart.dev-kits.python]        # Python 3.13 and uv, nothing more
+[smart.dev-kits.python]        # Python 3.13 and uv
 version = "3.13"
 uv = "0.9.0"
 
@@ -84,17 +89,18 @@ host-internals = "deny"           # host.docker.internal, gateway.docker.interna
 private-networks = "deny"         # private, CGNAT, loopback, link-local, NAT64
 ```
 
-**3. Create the sandbox and start working**
+**3. Create the sandbox and start the agent**
 
 ```bash
-chol settings > .claude/settings.json   # the safe Claude settings
-chol create                             # builds the sandbox (one per enabled agent)
-chol run                                # opens Claude Code inside it
+mkdir -p .claude
+chol settings > .claude/settings.json   # Chol's required and recommended Claude settings
+chol create                             # one sandbox per enabled agent
+chol run                                # starts Claude Code in its sandbox
 ```
 
-That's it. Claude works in your project. Everything else is out of reach.
+### Using Mistral Vibe
 
-**Mistral Vibe too?** Enable it next to Claude:
+Add Vibe to the enabled agents:
 
 ```toml
 [project.agents]
@@ -102,46 +108,46 @@ enabled = ["claude", "vibe"]   # the first is the default
 ```
 
 ```bash
-chol create           # makes the missing sandbox, asks for your Mistral API key
-chol run -a vibe      # opens Vibe in its own sandbox
+chol create           # creates the missing sandbox and asks for your Mistral API key
+chol run -a vibe      # starts Vibe in its sandbox
 ```
 
-Vibe reads your settings from the project's `.vibe/config.toml`. Chol only locks what
-keeps the sandbox safe (no auto-approve, the protected files); `chol settings -a vibe` shows it.
+Configure Vibe in the project's `.vibe/config.toml`. Chol only locks the settings the
+sandbox relies on, such as auto-approve and protected files. To list them, run
+`chol settings -a vibe`.
 
-## What you can add
+## Features
 
-| Feature | What it does |
+| Feature | Description |
 |---|---|
-| **Dev-kits** | Python (+ uv) or Node.js (+ npm), pinned versions, with only the network access they need. Your `.venv` and `node_modules` are never touched. |
-| **Safe web search** | Let the agent read trusted docs sites, by topic or bundle, GET only. |
-| **Network groups** | Block tunnels, paste sites, DNS over HTTPS, private networks… one line each. |
-| **Skills** | Install Claude Code skills from GitHub, pinned to a commit if you want. |
-| **Tools** | `gitleaks`, `pre-commit`, `osv-scanner`, `go`, pinned by digest. |
-| **Memory import** | Already used Claude on this project? `chol import` brings its memory along. |
+| **Dev-kits** | Python (with uv) or Node.js (with npm), at the version you choose. Sandbox packages stay out of your `.venv` and `node_modules`. |
+| **Safe web search** | Read-only access to curated documentation sites, by topic or bundle. |
+| **Network groups** | Deny tunnels, paste sites, DNS over HTTPS, private networks and more, one line per group. |
+| **Skills** | Claude Code skills installed from GitHub, optionally pinned to a commit. |
+| **Tools** | `gitleaks`, `pre-commit`, `osv-scanner` and `go`, with images pinned by digest. |
+| **Memory import** | `chol import` brings over the memory of a project you already use with Claude Code. |
 
-See [`src/config.example.toml`](src/config.example.toml) for every option.
+## Commands
 
-## Everyday commands
+`create`, `plan`, `apply` and `destroy` act on every sandbox of the project. `run`, `log`
+and `verify` act on the default agent's sandbox, or on Vibe's with `-a vibe`.
 
-`create`, `plan`, `apply` and `destroy` cover every sandbox of the project. The others
-work on the default agent's sandbox; add `-a vibe` for Vibe's.
-
-| Command | |
+| Command | Description |
 |---|---|
-| `chol run` | Start working in the sandbox |
-| `chol plan` | Show what changed in `chol.toml`, for every sandbox |
-| `chol apply` | Apply those changes, with one confirmation |
-| `chol log` | What the agent tried to reach, allowed or blocked |
-| `chol verify` | Check the sandbox's walls from the host |
-| `chol destroy` | Remove every sandbox (memory is backed up) |
+| `chol run` | Start the agent in its sandbox |
+| `chol plan` | Preview the changes made in `chol.toml` |
+| `chol apply` | Apply network and skill changes, after confirmation |
+| `chol log` | List recent network requests, allowed or blocked |
+| `chol verify` | Check the sandbox's isolation from the host |
+| `chol destroy` | Back up the agents' memory and remove the sandboxes |
 
-## Learn more
+## Documentation
 
-The **[guide](docs/guide.md)** covers everything in detail: project setup, GitHub
-tokens, agents, dev-kits, skills, Claude settings, the spoofing checks, and more.
+The **[guide](docs/guide.md)** covers project setup, GitHub tokens, agents, dev-kits,
+skills, Claude settings and the spoofing checks.
 
-> **Beta.** Chol is young and moving fast. Expect rough edges, and feel free to open an issue.
+> **Beta.** Chol is under active development and may introduce breaking changes. Bug
+> reports and feedback are welcome in the [issues](https://github.com/haroldcohen/chol/issues).
 
 ## License
 
