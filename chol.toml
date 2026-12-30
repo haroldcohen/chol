@@ -31,6 +31,10 @@ allow = []
 ask = []
 deny = []
 
+[smart.dev-kits.python]
+version = "3.15"
+uv = "0.9.0"
+
 # Groups of hosts and IP ranges to deny (src/lib/smart_registers/networks/).
 [smart.networks]
 tunnels = "deny"
@@ -65,12 +69,15 @@ get = [
  {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
  # Claude Code documentation
  {host = "code.claude.com:443", path = "/docs/**"},
+ # Mistral
+ {host = "docs.mistral.ai:443"},
 ]
 head = [
  {host = "api.github.com:443"},
  {host = "registry.npmjs.org:443"},
  {host = "docs.docker.com:443", path = "/ai/sandboxes/**"},
  {host = "code.claude.com:443", path = "/docs/**"},
+ {host = "docs.mistral.ai:443"},
 ]
 post = [
  {host = "api.github.com:443", path = "/graphql"},

@@ -71,7 +71,18 @@
       "Read(~/.bash_history)",
       "Read(~/.zsh_history)",
       "mcp__pycharm__execute_terminal_command",
-      "Edit(./chol.toml)"
+      "Edit(./chol.toml)",
+      "Edit(./.claude/settings.local.json)",
+      "Edit(./.vibe/**)",
+      "Edit(./.agents/**)",
+      "Edit(./.mcp.json)",
+      "Edit(./.git/hooks/**)",
+      "Edit(./.git/config)",
+      "Edit(./.envrc)",
+      "Edit(./.vscode/**)",
+      "Edit(./.idea/**)",
+      "Edit(./AGENTS.md)",
+      "Edit(./**/AGENTS.md)"
     ],
     "disableBypassPermissionsMode": "disable"
   }
